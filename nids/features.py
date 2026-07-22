@@ -91,8 +91,10 @@ def _window_features(df: pd.DataFrame, window_seconds: int) -> pd.DataFrame:
     n = len(df)
     reqs = np.ones(n)
     distinct = np.ones(n)
-    frac4 = df["status_4xx"].astype(float).to_numpy()
-    frac5 = df["status_5xx"].astype(float).to_numpy()
+    # copy=True: pandas copy-on-write may hand back a read-only view otherwise,
+    # and the window loop below writes into these arrays.
+    frac4 = df["status_4xx"].to_numpy(dtype=float, copy=True)
+    frac5 = df["status_5xx"].to_numpy(dtype=float, copy=True)
     interarrival = np.zeros(n)
 
     epoch = df["_epoch"].to_numpy()
