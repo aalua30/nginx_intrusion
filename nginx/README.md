@@ -35,5 +35,5 @@ Override via environment variables (see `nids/config.py`):
 | `NIDS_NGINX_BIN`    | `nginx`          | nginx binary used for the PATH check      |
 | `NIDS_RELOAD_CMD`   | `nginx -s reload`| Reload command (e.g. `systemctl reload nginx`) |
 | `NIDS_VALIDATE_CMD` | `nginx -t`       | Config-validation command run before reload |
-| `NIDS_ALLOWLIST`    | `127.0.0.1,::1`  | Comma-separated IPs that are never blocked |
+| `NIDS_ALLOWLIST`    | `127.0.0.1,::1`  | Comma-separated IPs and/or CIDR networks (e.g. `10.10.0.0/16`) that are never blocked |
 | `NIDS_BLOCK_TTL`    | `0`              | Block lifetime in seconds (0 = permanent) |

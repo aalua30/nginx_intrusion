@@ -7,6 +7,7 @@ overridden with an ``NIDS_*`` environment variable.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,6 +64,7 @@ class Config:
     reload_cmd: str = field(default_factory=lambda: _env("RELOAD_CMD", "nginx -s reload"))
     validate_cmd: str = field(default_factory=lambda: _env("VALIDATE_CMD", "nginx -t"))
     # Never block these (localhost + operator allowlist, comma-separated).
+    # Entries may be single IPs ("10.10.3.85") or CIDR networks ("10.10.0.0/16").
     allowlist: tuple[str, ...] = field(
         default_factory=lambda: tuple(
             ip.strip()
@@ -85,6 +87,32 @@ class Config:
     # 4xx fraction in the window above which a burst counts as an "error flood"
     # (scanning/brute-force) rather than legitimate bursty page loading.
     rate_err_frac: float = field(default_factory=lambda: _env_float("RATE_ERR_FRAC", 0.5))
+
+    def is_allowlisted(self, ip: str) -> bool:
+        """True if ``ip`` matches an allowlist entry (exact IP or CIDR network)."""
+        nets = self._allow_networks()
+        if not nets:
+            return ip in self.allowlist  # fall back to literal matching
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip in self.allowlist  # not an IP literal (shouldn't happen)
+        return any(addr in net for net in nets)
+
+    def _allow_networks(self) -> tuple[ipaddress._BaseNetwork, ...]:
+        """Parse (and cache) allowlist entries as networks; a bare IP is a /32."""
+        cached = getattr(self, "_allow_networks_cache", None)
+        if cached is not None and cached[0] == self.allowlist:
+            return cached[1]
+        nets = []
+        for entry in self.allowlist:
+            try:
+                nets.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                pass  # keep going; bad entries still match literally above
+        parsed = (self.allowlist, tuple(nets))
+        object.__setattr__(self, "_allow_networks_cache", parsed)
+        return parsed[1]
 
     def ensure_dirs(self) -> None:
         """Create the runtime directories if they do not exist."""

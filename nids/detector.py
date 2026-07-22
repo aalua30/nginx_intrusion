@@ -44,7 +44,7 @@ class Detector:
         self.rate = rate_detector or RateDetector(self.config)
 
     def _allowlisted(self, ip: str) -> bool:
-        return ip in self.config.allowlist
+        return self.config.is_allowlisted(ip)
 
     def _decide(self, ip: str, rf: float, iso_outlier: bool, rate: float) -> tuple[int, str]:
         if self._allowlisted(ip):
