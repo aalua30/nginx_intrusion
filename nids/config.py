@@ -1,0 +1,96 @@
+"""Central configuration for the NIDS.
+
+All tunables live here so the same code runs unchanged on this dev PC and on a
+live nginx host — only the paths / reload command differ. Every value can be
+overridden with an ``NIDS_*`` environment variable.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# Project root = the directory that contains the ``nids`` package.
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(f"NIDS_{name}", default)
+
+
+def _env_path(name: str, default: Path) -> Path:
+    val = os.environ.get(f"NIDS_{name}")
+    return Path(val) if val else default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(f"NIDS_{name}", default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(f"NIDS_{name}", default))
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass
+class Config:
+    # --- Data / storage locations -------------------------------------------
+    data_dir: Path = field(default_factory=lambda: _env_path("DATA_DIR", ROOT / "data"))
+    db_path: Path = field(default_factory=lambda: _env_path("DB_PATH", ROOT / "data" / "nids.db"))
+    model_dir: Path = field(default_factory=lambda: _env_path("MODEL_DIR", ROOT / "data" / "models"))
+    chroma_dir: Path = field(default_factory=lambda: _env_path("CHROMA_DIR", ROOT / "data" / "chroma"))
+
+    # --- Default log to read -------------------------------------------------
+    # Real combined-format logs already exist under XAMPP on this machine.
+    default_log: Path = field(
+        default_factory=lambda: _env_path(
+            "DEFAULT_LOG", Path(r"C:\xampp\apache\logs\access.log")
+        )
+    )
+
+    # --- nginx enforcement ---------------------------------------------------
+    blocklist_path: Path = field(
+        default_factory=lambda: _env_path("BLOCKLIST_PATH", ROOT / "nginx" / "blocklist.conf")
+    )
+    nginx_bin: str = field(default_factory=lambda: _env("NGINX_BIN", "nginx"))
+    # Command run after the blocklist changes. Split on spaces for subprocess.
+    reload_cmd: str = field(default_factory=lambda: _env("RELOAD_CMD", "nginx -s reload"))
+    validate_cmd: str = field(default_factory=lambda: _env("VALIDATE_CMD", "nginx -t"))
+    # Never block these (localhost + operator allowlist, comma-separated).
+    allowlist: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            ip.strip()
+            for ip in _env("ALLOWLIST", "127.0.0.1,::1").split(",")
+            if ip.strip()
+        )
+    )
+    # Optional TTL for blocks in seconds (0 = permanent until unblocked).
+    block_ttl_seconds: int = field(default_factory=lambda: _env_int("BLOCK_TTL", 0))
+
+    # --- Detection thresholds ------------------------------------------------
+    rf_threshold: float = field(default_factory=lambda: _env_float("RF_THRESHOLD", 0.6))
+    iso_contamination: float = field(default_factory=lambda: _env_float("ISO_CONTAMINATION", 0.05))
+    # Per-IP time-series rate detector.
+    rate_window_seconds: int = field(default_factory=lambda: _env_int("RATE_WINDOW", 10))
+    rate_z_threshold: float = field(default_factory=lambda: _env_float("RATE_Z", 3.0))
+    # Minimum requests/window before the rate detector fires (avoids blocking on
+    # a single request from a brand-new IP).
+    rate_min_count: int = field(default_factory=lambda: _env_int("RATE_MIN_COUNT", 20))
+    # 4xx fraction in the window above which a burst counts as an "error flood"
+    # (scanning/brute-force) rather than legitimate bursty page loading.
+    rate_err_frac: float = field(default_factory=lambda: _env_float("RATE_ERR_FRAC", 0.5))
+
+    def ensure_dirs(self) -> None:
+        """Create the runtime directories if they do not exist."""
+        for p in (self.data_dir, self.model_dir, self.chroma_dir, self.blocklist_path.parent):
+            p.mkdir(parents=True, exist_ok=True)
+
+
+# Module-level singleton used throughout the package.
+CONFIG = Config()

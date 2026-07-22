@@ -1,0 +1,8 @@
+203.0.113.66 - - [06/Oct/2024:19:10:01 -0600] "GET /search.php?id=1%27%20OR%20%271%27%3D%271 HTTP/1.1" 500 231 "-" "sqlmap/1.7#stable (http://sqlmap.org)"
+203.0.113.66 - - [06/Oct/2024:19:10:02 -0600] "GET /index.php?q=%3Cscript%3Ealert(1)%3C/script%3E HTTP/1.1" 200 512 "-" "sqlmap/1.7#stable (http://sqlmap.org)"
+203.0.113.66 - - [06/Oct/2024:19:10:03 -0600] "GET /../../../../etc/passwd HTTP/1.1" 404 152 "-" "sqlmap/1.7#stable (http://sqlmap.org)"
+198.51.100.23 - - [06/Oct/2024:19:11:00 -0600] "GET /.env HTTP/1.1" 404 152 "-" "python-requests/2.31"
+198.51.100.23 - - [06/Oct/2024:19:11:01 -0600] "GET /.git/config HTTP/1.1" 404 152 "-" "python-requests/2.31"
+198.51.100.23 - - [06/Oct/2024:19:11:02 -0600] "GET /wp-login.php HTTP/1.1" 404 152 "-" "python-requests/2.31"
+198.51.100.23 - - [06/Oct/2024:19:11:03 -0600] "POST /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php HTTP/1.1" 404 152 "-" "python-requests/2.31"
+192.0.2.99 - - [06/Oct/2024:19:12:00 -0600] "GET /admin/config.php?cmd=;cat%20/etc/passwd HTTP/1.1" 403 99 "-" "Mozilla/5.0 (compatible; Nmap Scripting Engine)"

@@ -1,0 +1,262 @@
+"""Persistence layer: SQLite for structured state, ChromaDB for fingerprints.
+
+SQLite holds the model registry, parsed events, detections, per-IP rate baseline
+and the blocklist. ChromaDB stores a text "fingerprint" per request so a
+detection can be explained by surfacing similar past malicious requests and so
+near-duplicate probes can be recognised.
+
+ChromaDB is optional and lazily initialised: if it is unavailable the rest of
+the system keeps working (fingerprint calls become no-ops).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from typing import Any, Iterable, Optional
+
+from .config import CONFIG, Config
+from .parser import LogEntry
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL,
+    epoch       REAL NOT NULL,
+    ip          TEXT NOT NULL,
+    method      TEXT,
+    path        TEXT,
+    query       TEXT,
+    status      INTEGER,
+    bytes       INTEGER,
+    referer     TEXT,
+    user_agent  TEXT,
+    raw         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_ip ON events(ip);
+
+CREATE TABLE IF NOT EXISTS detections (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id    INTEGER,
+    ip          TEXT NOT NULL,
+    ts          TEXT NOT NULL,
+    rf_score    REAL,
+    iso_score   REAL,
+    rate_score  REAL,
+    verdict     INTEGER NOT NULL,
+    reason      TEXT,
+    action      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_detections_ip ON detections(ip);
+
+CREATE TABLE IF NOT EXISTS blocklist (
+    ip          TEXT PRIMARY KEY,
+    first_seen  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    hits        INTEGER NOT NULL DEFAULT 1,
+    reason      TEXT,
+    active      INTEGER NOT NULL DEFAULT 1,
+    expires_at  REAL
+);
+
+CREATE TABLE IF NOT EXISTS models (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind            TEXT NOT NULL,
+    path            TEXT NOT NULL,
+    trained_at      TEXT NOT NULL,
+    metrics_json    TEXT,
+    feature_names_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS rate_state (
+    ip       TEXT PRIMARY KEY,
+    count    INTEGER NOT NULL DEFAULT 0,
+    mean     REAL NOT NULL DEFAULT 0,
+    m2       REAL NOT NULL DEFAULT 0,
+    last_ts  REAL
+);
+"""
+
+
+class Store:
+    def __init__(self, config: Config | None = None):
+        self.config = config or CONFIG
+        self.config.ensure_dirs()
+        self.conn = sqlite3.connect(str(self.config.db_path))
+        self.conn.row_factory = sqlite3.Row
+        # WAL + NORMAL sync: durable enough for this workload and ~10x faster
+        # than the default one-fsync-per-commit, which matters when a batch run
+        # writes thousands of rows.
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.executescript(_SCHEMA)
+        self.conn.commit()
+        self._chroma = None
+        self._collection = None
+
+    # ------------------------------------------------------------------ events
+    def add_event(self, e: LogEntry, commit: bool = True) -> int:
+        cur = self.conn.execute(
+            """INSERT INTO events
+               (ts, epoch, ip, method, path, query, status, bytes, referer, user_agent, raw)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                e.ts.isoformat(), e.ts.timestamp(), e.ip, e.method, e.path, e.query,
+                e.status, e.bytes, e.referer, e.user_agent, e.raw,
+            ),
+        )
+        if commit:
+            self.conn.commit()
+        return int(cur.lastrowid)
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    # -------------------------------------------------------------- detections
+    def add_detection(
+        self, event_id: Optional[int], ip: str, ts_iso: str, rf_score: float,
+        iso_score: float, rate_score: float, verdict: int, reason: str, action: str,
+        commit: bool = True,
+    ) -> int:
+        cur = self.conn.execute(
+            """INSERT INTO detections
+               (event_id, ip, ts, rf_score, iso_score, rate_score, verdict, reason, action)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (event_id, ip, ts_iso, rf_score, iso_score, rate_score, verdict, reason, action),
+        )
+        if commit:
+            self.conn.commit()
+        return int(cur.lastrowid)
+
+    def recent_detections(self, limit: int = 20) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            "SELECT * FROM detections ORDER BY id DESC LIMIT ?", (limit,)
+        ))
+
+    def top_offenders(self, limit: int = 10) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            """SELECT ip, COUNT(*) AS detections, MAX(ts) AS last_seen
+               FROM detections WHERE verdict=1 GROUP BY ip
+               ORDER BY detections DESC LIMIT ?""",
+            (limit,),
+        ))
+
+    # --------------------------------------------------------------- blocklist
+    def upsert_block(
+        self, ip: str, reason: str, expires_at: float | None, commit: bool = True
+    ) -> None:
+        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+        self.conn.execute(
+            """INSERT INTO blocklist (ip, first_seen, last_seen, hits, reason, active, expires_at)
+               VALUES (?,?,?,1,?,1,?)
+               ON CONFLICT(ip) DO UPDATE SET
+                   last_seen=excluded.last_seen,
+                   hits=blocklist.hits+1,
+                   reason=excluded.reason,
+                   active=1,
+                   expires_at=excluded.expires_at""",
+            (ip, now, now, reason, expires_at),
+        )
+        if commit:
+            self.conn.commit()
+
+    def active_blocks(self) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            "SELECT * FROM blocklist WHERE active=1 ORDER BY last_seen DESC"
+        ))
+
+    def deactivate_block(self, ip: str) -> bool:
+        cur = self.conn.execute(
+            "UPDATE blocklist SET active=0 WHERE ip=? AND active=1", (ip,)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def sweep_expired(self, now: float | None = None) -> list[str]:
+        now = now if now is not None else time.time()
+        rows = list(self.conn.execute(
+            "SELECT ip FROM blocklist WHERE active=1 AND expires_at IS NOT NULL AND expires_at <= ?",
+            (now,),
+        ))
+        expired = [r["ip"] for r in rows]
+        if expired:
+            self.conn.executemany(
+                "UPDATE blocklist SET active=0 WHERE ip=?", [(ip,) for ip in expired]
+            )
+            self.conn.commit()
+        return expired
+
+    # ------------------------------------------------------------------ models
+    def register_model(
+        self, kind: str, path: str, metrics: dict[str, Any], feature_names: list[str]
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO models (kind, path, trained_at, metrics_json, feature_names_json) VALUES (?,?,?,?,?)",
+            (kind, path, time.strftime("%Y-%m-%dT%H:%M:%S"),
+             json.dumps(metrics), json.dumps(feature_names)),
+        )
+        self.conn.commit()
+
+    def latest_model(self, kind: str) -> Optional[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM models WHERE kind=? ORDER BY id DESC LIMIT 1", (kind,)
+        ).fetchone()
+
+    # -------------------------------------------------------------- rate_state
+    def get_rate_state(self, ip: str) -> Optional[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM rate_state WHERE ip=?", (ip,)).fetchone()
+
+    def save_rate_state(self, ip: str, count: int, mean: float, m2: float, last_ts: float) -> None:
+        self.conn.execute(
+            """INSERT INTO rate_state (ip, count, mean, m2, last_ts) VALUES (?,?,?,?,?)
+               ON CONFLICT(ip) DO UPDATE SET count=excluded.count, mean=excluded.mean,
+                   m2=excluded.m2, last_ts=excluded.last_ts""",
+            (ip, count, mean, m2, last_ts),
+        )
+        self.conn.commit()
+
+    # -------------------------------------------------------- chroma (optional)
+    def _ensure_chroma(self):
+        if self._collection is not None:
+            return self._collection
+        try:
+            import chromadb
+
+            from .embedding import HashEmbedding
+
+            self._chroma = chromadb.PersistentClient(path=str(self.config.chroma_dir))
+            self._collection = self._chroma.get_or_create_collection(
+                "request_fingerprints", embedding_function=HashEmbedding()
+            )
+        except Exception:
+            self._collection = None
+        return self._collection
+
+    def add_fingerprint(self, doc_id: str, text: str, metadata: dict[str, Any]) -> None:
+        col = self._ensure_chroma()
+        if col is None:
+            return
+        try:
+            col.upsert(ids=[doc_id], documents=[text], metadatas=[metadata])
+        except Exception:
+            pass
+
+    def similar_fingerprints(self, text: str, n: int = 5) -> list[dict[str, Any]]:
+        col = self._ensure_chroma()
+        if col is None:
+            return []
+        try:
+            res = col.query(query_texts=[text], n_results=n)
+        except Exception:
+            return []
+        out = []
+        docs = (res.get("documents") or [[]])[0]
+        metas = (res.get("metadatas") or [[]])[0]
+        dists = (res.get("distances") or [[]])[0]
+        for doc, meta, dist in zip(docs, metas, dists):
+            out.append({"document": doc, "metadata": meta, "distance": dist})
+        return out
+
+    def close(self) -> None:
+        self.conn.close()

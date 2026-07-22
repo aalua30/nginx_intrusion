@@ -1,0 +1,146 @@
+#!/usr/bin/env python
+"""NIDS command-line entrypoint.
+
+    python nids.py train   [--log PATH]     # learn from historical logs
+    python nids.py detect  [--log PATH]     # batch-score a log + apply blocks
+    python nids.py watch   [--log PATH]     # live tail + real-time blocking
+    python nids.py report                   # operator summary
+    python nids.py unblock --ip IP          # manual removal
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+
+from nids.blocker import Blocker
+from nids.config import CONFIG
+from nids.detector import Detector
+from nids.models import RateDetector, load_models, train_models
+from nids.parser import parse_file
+from nids.pipeline import handle_batch
+from nids.report import build_report
+from nids.store import Store
+from nids.tailer import watch as watch_log
+
+
+def _log_setup(verbose: bool) -> None:
+    logging.basicConfig(
+        level=logging.INFO if verbose else logging.WARNING,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+
+def cmd_train(args) -> int:
+    store = Store(CONFIG)
+    log_path = args.log or str(CONFIG.default_log)
+    entries = list(parse_file(log_path))
+    if not entries:
+        print(f"No parseable log lines in {log_path}", file=sys.stderr)
+        return 1
+    _, metrics = train_models(entries, CONFIG, store)
+    print(f"Trained on {len(entries)} requests from {log_path}")
+    print(json.dumps(metrics, indent=2))
+    return 0
+
+
+def _build_detector(store: Store) -> Detector | None:
+    models = load_models(store, CONFIG)
+    if models is None:
+        print("No trained model found — run `python nids.py train` first.", file=sys.stderr)
+        return None
+    return Detector(models, store, CONFIG, RateDetector(CONFIG))
+
+
+def cmd_detect(args) -> int:
+    store = Store(CONFIG)
+    detector = _build_detector(store)
+    if detector is None:
+        return 1
+    blocker = Blocker(store, CONFIG)
+    log_path = args.log or str(CONFIG.default_log)
+    entries = list(parse_file(log_path))
+    if not entries:
+        print(f"No parseable log lines in {log_path}", file=sys.stderr)
+        return 1
+
+    results = detector.evaluate(entries)
+    blocked = set(handle_batch(store, blocker, results))
+
+    malicious = sum(1 for r in results if r.verdict == 1)
+    print(f"Scored {len(results)} requests: {malicious} malicious, "
+          f"{len(blocked)} unique IP(s) blocked.")
+    for ip in sorted(blocked):
+        print(f"  blocked {ip}")
+    print(f"Blocklist: {CONFIG.blocklist_path}")
+    return 0
+
+
+def cmd_watch(args) -> int:
+    _log_setup(True)
+    store = Store(CONFIG)
+    detector = _build_detector(store)
+    if detector is None:
+        return 1
+    blocker = Blocker(store, CONFIG)
+    log_path = args.log or str(CONFIG.default_log)
+    print(f"Watching {log_path} (Ctrl+C to stop)...")
+    try:
+        watch_log(log_path, detector, store, blocker, CONFIG,
+                  from_start=args.from_start, max_lines=args.max_lines)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    return 0
+
+
+def cmd_report(args) -> int:
+    store = Store(CONFIG)
+    print(build_report(store, CONFIG))
+    return 0
+
+
+def cmd_unblock(args) -> int:
+    store = Store(CONFIG)
+    blocker = Blocker(store, CONFIG)
+    if blocker.unblock(args.ip):
+        print(f"Unblocked {args.ip}")
+        return 0
+    print(f"{args.ip} was not actively blocked.")
+    return 1
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="nginx Intrusion Detection System")
+    parser.add_argument("-v", "--verbose", action="store_true", help="info-level logging")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_train = sub.add_parser("train", help="train models from a log file")
+    p_train.add_argument("--log", help="log file (default: configured access.log)")
+    p_train.set_defaults(func=cmd_train)
+
+    p_detect = sub.add_parser("detect", help="batch-score a log and apply blocks")
+    p_detect.add_argument("--log", help="log file (default: configured access.log)")
+    p_detect.set_defaults(func=cmd_detect)
+
+    p_watch = sub.add_parser("watch", help="live-tail a log and block in real time")
+    p_watch.add_argument("--log", help="log file (default: configured access.log)")
+    p_watch.add_argument("--from-start", action="store_true", help="read from start, not tail")
+    p_watch.add_argument("--max-lines", type=int, default=None, help="stop after N new lines")
+    p_watch.set_defaults(func=cmd_watch)
+
+    p_report = sub.add_parser("report", help="print an operator summary")
+    p_report.set_defaults(func=cmd_report)
+
+    p_unblock = sub.add_parser("unblock", help="remove an IP from the blocklist")
+    p_unblock.add_argument("--ip", required=True, help="IP address to unblock")
+    p_unblock.set_defaults(func=cmd_unblock)
+
+    args = parser.parse_args(argv)
+    _log_setup(getattr(args, "verbose", False))
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
