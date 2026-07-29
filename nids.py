@@ -15,9 +15,11 @@ import json
 import logging
 import sys
 
+from nids.behavior import load_behavior, train_behavior
 from nids.blocker import Blocker
 from nids.config import CONFIG
 from nids.detector import Detector
+from nids.geoip import GeoIP
 from nids.models import RateDetector, load_models, train_models
 from nids.parser import parse_file
 from nids.pipeline import handle_batch
@@ -41,6 +43,8 @@ def cmd_train(args) -> int:
         print(f"No parseable log lines in {log_path}", file=sys.stderr)
         return 1
     _, metrics = train_models(entries, CONFIG, store)
+    _, behavior_metrics = train_behavior(entries, CONFIG, store)
+    metrics["behavior"] = behavior_metrics
     print(f"Trained on {len(entries)} requests from {log_path}")
     print(json.dumps(metrics, indent=2))
     return 0
@@ -51,7 +55,9 @@ def _build_detector(store: Store) -> Detector | None:
     if models is None:
         print("No trained model found — run `python nids.py train` first.", file=sys.stderr)
         return None
-    return Detector(models, store, CONFIG, RateDetector(CONFIG))
+    behavior = load_behavior(store, CONFIG)  # optional; observe-only
+    return Detector(models, store, CONFIG, RateDetector(CONFIG),
+                    behavior=behavior, geoip=GeoIP(CONFIG))
 
 
 def cmd_detect(args) -> int:

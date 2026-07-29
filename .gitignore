@@ -4,6 +4,9 @@ data/models/
 data/chroma/
 logs/
 
+# Licensed third-party GeoIP database — user-supplied, not checked in
+*.mmdb
+
 # Generated blocklist state
 nginx/blocklist.conf
 

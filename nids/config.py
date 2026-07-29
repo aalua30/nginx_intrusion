@@ -88,6 +88,21 @@ class Config:
     # (scanning/brute-force) rather than legitimate bursty page loading.
     rate_err_frac: float = field(default_factory=lambda: _env_float("RATE_ERR_FRAC", 0.5))
 
+    # --- Behavioral sequence detector + GeoIP (observe-only) -----------------
+    # Local MaxMind database (Country or City edition — both work; City is a
+    # superset). Missing file/library => country "UNKNOWN".
+    geoip_db_path: Path = field(
+        default_factory=lambda: _env_path("GEOIP_DB", ROOT / "data" / "GeoLite2-City.mmdb")
+    )
+    # A per-IP session is split when the idle gap exceeds this many seconds.
+    session_gap_seconds: int = field(default_factory=lambda: _env_int("SESSION_GAP", 1800))
+    # Public IPs whose country differs from this are treated as "foreign".
+    home_country: str = field(default_factory=lambda: _env("HOME_COUNTRY", "MX"))
+    # Isolation-Forest contamination for the session behavioral model.
+    behavior_contamination: float = field(
+        default_factory=lambda: _env_float("BEHAVIOR_CONTAMINATION", 0.05)
+    )
+
     def is_allowlisted(self, ip: str) -> bool:
         """True if ``ip`` matches an allowlist entry (exact IP or CIDR network)."""
         nets = self._allow_networks()

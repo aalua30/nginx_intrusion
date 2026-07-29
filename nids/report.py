@@ -18,7 +18,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
     # --- Model registry / metrics ---
     row = store.latest_model("bundle")
     if row is None:
-        out.append("\n[model] none trained yet — run `python nids.py train`.")
+        out.append("\n[model] none trained yet - run `python nids.py train`.")
     else:
         metrics = json.loads(row["metrics_json"] or "{}")
         rf = metrics.get("rf", {})
@@ -56,6 +56,27 @@ def build_report(store: Store, config: Config | None = None) -> str:
         flag = "BLOCK" if d["verdict"] == 1 else "ok   "
         out.append(f"  {flag} {d['ip']:<18} rf={d['rf_score']:.2f} iso={d['iso_score']:.2f} "
                    f"rate={d['rate_score']:.2f} reason={d['reason']}")
+
+    # --- Behavioral anomalies (observe-only) ---
+    out.append("\n[behavioral anomalies]  (observe-only, never blocks)")
+    sessions = store.top_behavior_sessions(10)
+    if not sessions:
+        out.append("  (none - train to build behavioral profiles)")
+    for s in sessions:
+        login = "login" if s["visited_login"] else "NO-login"
+        out.append(
+            f"  score={s['behavior_score']:.2f} {s['ip']:<18} "
+            f"reqs={s['n_requests']:<4} {login:<8} country={s['country'] or 'UNKNOWN':<8} "
+            f"entry={s['entry_page']} reason={s['reason'] or '-'}"
+        )
+
+    # --- Detections by country ---
+    out.append("\n[detections by country]")
+    countries = store.detections_by_country()
+    if not countries:
+        out.append("  (none)")
+    for c in countries:
+        out.append(f"  {c['country']:<10} total={c['total']:<6} blocked={c['blocked'] or 0}")
 
     out.append("")
     return "\n".join(out)

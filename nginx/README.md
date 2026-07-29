@@ -37,3 +37,10 @@ Override via environment variables (see `nids/config.py`):
 | `NIDS_VALIDATE_CMD` | `nginx -t`       | Config-validation command run before reload |
 | `NIDS_ALLOWLIST`    | `127.0.0.1,::1`  | Comma-separated IPs and/or CIDR networks (e.g. `10.10.0.0/16`) that are never blocked |
 | `NIDS_BLOCK_TTL`    | `0`              | Block lifetime in seconds (0 = permanent) |
+| `NIDS_GEOIP_DB`     | `data/GeoLite2-City.mmdb` | MaxMind DB for IP geolocation — Country or City edition (missing → country `UNKNOWN`) |
+| `NIDS_SESSION_GAP`  | `1800`           | Idle seconds that split a per-IP behavioral session |
+| `NIDS_HOME_COUNTRY` | `MX`             | Public IPs from other countries count as "foreign" |
+| `NIDS_BEHAVIOR_CONTAMINATION` | `0.05` | Isolation-Forest contamination for the behavioral model |
+
+The behavioral sequence detector + country enrichment are **observe-only**: they
+are recorded and shown in `python nids.py report`, but never add a `deny` rule.

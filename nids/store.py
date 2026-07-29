@@ -37,18 +37,35 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_ip ON events(ip);
 
 CREATE TABLE IF NOT EXISTS detections (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id    INTEGER,
-    ip          TEXT NOT NULL,
-    ts          TEXT NOT NULL,
-    rf_score    REAL,
-    iso_score   REAL,
-    rate_score  REAL,
-    verdict     INTEGER NOT NULL,
-    reason      TEXT,
-    action      TEXT
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id        INTEGER,
+    ip              TEXT NOT NULL,
+    ts              TEXT NOT NULL,
+    rf_score        REAL,
+    iso_score       REAL,
+    rate_score      REAL,
+    verdict         INTEGER NOT NULL,
+    reason          TEXT,
+    action          TEXT,
+    behavior_score  REAL,
+    behavior_reason TEXT,
+    country         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_detections_ip ON detections(ip);
+
+CREATE TABLE IF NOT EXISTS behavior_sessions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip             TEXT NOT NULL,
+    start_ts       TEXT,
+    end_ts         TEXT,
+    n_requests     INTEGER,
+    entry_page     TEXT,
+    visited_login  INTEGER,
+    country        TEXT,
+    behavior_score REAL,
+    reason         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_score ON behavior_sessions(behavior_score);
 
 CREATE TABLE IF NOT EXISTS blocklist (
     ip          TEXT PRIMARY KEY,
@@ -91,9 +108,26 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(_SCHEMA)
+        self._migrate()
         self.conn.commit()
         self._chroma = None
         self._collection = None
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a DB was first created.
+
+        ``CREATE TABLE IF NOT EXISTS`` never alters an existing table, so a DB
+        from an earlier version is missing the behavioral columns. Add any that
+        are absent; this is a no-op on a fresh DB (the schema already has them).
+        """
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(detections)")}
+        for col, decl in (
+            ("behavior_score", "REAL"),
+            ("behavior_reason", "TEXT"),
+            ("country", "TEXT"),
+        ):
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE detections ADD COLUMN {col} {decl}")
 
     # ------------------------------------------------------------------ events
     def add_event(self, e: LogEntry, commit: bool = True) -> int:
@@ -117,13 +151,16 @@ class Store:
     def add_detection(
         self, event_id: Optional[int], ip: str, ts_iso: str, rf_score: float,
         iso_score: float, rate_score: float, verdict: int, reason: str, action: str,
-        commit: bool = True,
+        behavior_score: float | None = None, behavior_reason: str | None = None,
+        country: str | None = None, commit: bool = True,
     ) -> int:
         cur = self.conn.execute(
             """INSERT INTO detections
-               (event_id, ip, ts, rf_score, iso_score, rate_score, verdict, reason, action)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
-            (event_id, ip, ts_iso, rf_score, iso_score, rate_score, verdict, reason, action),
+               (event_id, ip, ts, rf_score, iso_score, rate_score, verdict, reason,
+                action, behavior_score, behavior_reason, country)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (event_id, ip, ts_iso, rf_score, iso_score, rate_score, verdict, reason,
+             action, behavior_score, behavior_reason, country),
         )
         if commit:
             self.conn.commit()
@@ -139,6 +176,38 @@ class Store:
             """SELECT ip, COUNT(*) AS detections, MAX(ts) AS last_seen
                FROM detections WHERE verdict=1 GROUP BY ip
                ORDER BY detections DESC LIMIT ?""",
+            (limit,),
+        ))
+
+    def detections_by_country(self) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            """SELECT COALESCE(country,'UNKNOWN') AS country,
+                      COUNT(*) AS total,
+                      SUM(verdict) AS blocked
+               FROM detections GROUP BY country ORDER BY total DESC"""
+        ))
+
+    # ------------------------------------------------------- behavior_sessions
+    def add_session(
+        self, ip: str, start_ts: str, end_ts: str, n_requests: int,
+        entry_page: str, visited_login: int, country: str,
+        behavior_score: float, reason: str, commit: bool = True,
+    ) -> None:
+        self.conn.execute(
+            """INSERT INTO behavior_sessions
+               (ip, start_ts, end_ts, n_requests, entry_page, visited_login,
+                country, behavior_score, reason)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (ip, start_ts, end_ts, n_requests, entry_page, visited_login,
+             country, behavior_score, reason),
+        )
+        if commit:
+            self.conn.commit()
+
+    def top_behavior_sessions(self, limit: int = 10) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            """SELECT * FROM behavior_sessions
+               ORDER BY behavior_score DESC, id DESC LIMIT ?""",
             (limit,),
         ))
 
@@ -239,6 +308,25 @@ class Store:
             return
         try:
             col.upsert(ids=[doc_id], documents=[text], metadatas=[metadata])
+        except Exception:
+            pass
+
+    def add_fingerprints_batch(
+        self, ids: list[str], texts: list[str], metadatas: list[dict[str, Any]]
+    ) -> None:
+        """Upsert many fingerprints in one call.
+
+        A single ``upsert`` measured ~340ms on this machine (PersistentClient
+        overhead per call); for hundreds of malicious rows in one ``detect``
+        run, calling it once per row turns a 2s write into several minutes.
+        """
+        if not ids:
+            return
+        col = self._ensure_chroma()
+        if col is None:
+            return
+        try:
+            col.upsert(ids=ids, documents=texts, metadatas=metadatas)
         except Exception:
             pass
 

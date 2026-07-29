@@ -13,10 +13,13 @@ from typing import Sequence
 
 import numpy as np
 
+from .behavior import BehaviorModel
 from .config import CONFIG, Config
 from .features import build_features
+from .geoip import UNKNOWN, GeoIP
 from .models import Models, RateDetector
 from .parser import LogEntry
+from .sessions import session_features, sessionize
 from .store import Store
 
 
@@ -28,6 +31,10 @@ class DetectionResult:
     rate_score: float
     verdict: int          # 1 = malicious/block, 0 = allow
     reason: str           # e.g. "rf,rate" or "" when benign
+    # Observe-only enrichment: never affects verdict/reason.
+    behavior_score: float = 0.0
+    behavior_reason: str = ""
+    country: str = UNKNOWN
 
 
 class Detector:
@@ -37,11 +44,16 @@ class Detector:
         store: Store,
         config: Config | None = None,
         rate_detector: RateDetector | None = None,
+        behavior: BehaviorModel | None = None,
+        geoip: GeoIP | None = None,
     ):
         self.models = models
         self.store = store
         self.config = config or CONFIG
         self.rate = rate_detector or RateDetector(self.config)
+        # Optional observe-only behavioral model + country enrichment.
+        self.behavior = behavior
+        self.geoip = geoip or GeoIP(self.config)
 
     def _allowlisted(self, ip: str) -> bool:
         return self.config.is_allowlisted(ip)
@@ -80,8 +92,52 @@ class Detector:
             results.append(DetectionResult(
                 entry=e, rf_score=float(rf_scores[i]), iso_score=float(iso_scores[i]),
                 rate_score=float(rate_scores[i]), verdict=verdict, reason=reason,
+                country=self.geoip.country(e.ip),
             ))
+
+        self._attach_behavior(entries, results)
         return results
+
+    def _attach_behavior(
+        self, entries: Sequence[LogEntry], results: list[DetectionResult]
+    ) -> None:
+        """Observe-only: score each per-IP session and copy it onto its requests.
+
+        Also records one ``behavior_sessions`` row per session so the report can
+        surface the most anomalous navigation. Does nothing if no behavioral
+        model is loaded.
+        """
+        if self.behavior is None:
+            return
+        by_id = {id(r.entry): r for r in results}
+        sessions = sessionize(entries, self.config.session_gap_seconds)
+        feats_list = [
+            session_features(session, self.geoip, self.config.home_country)
+            for session in sessions
+        ]
+        # One forest call for every session, not one call per session — see
+        # BehaviorModel.score_sessions for why this matters on Windows.
+        scored = self.behavior.score_sessions(feats_list)
+
+        for session, feats, (score, reason) in zip(sessions, feats_list, scored):
+            for e in session:
+                r = by_id.get(id(e))
+                if r is not None:
+                    r.behavior_score = score
+                    r.behavior_reason = reason
+            self.store.add_session(
+                ip=session[0].ip,
+                start_ts=session[0].ts.isoformat(),
+                end_ts=session[-1].ts.isoformat(),
+                n_requests=len(session),
+                entry_page=session[0].path,
+                visited_login=int(feats.get("visited_login", 0.0)),
+                country=feats.get("_country", UNKNOWN),
+                behavior_score=score,
+                reason=reason,
+                commit=False,
+            )
+        self.store.commit()
 
     def evaluate_stream(
         self, entry: LogEntry, recent: Sequence[LogEntry]
@@ -103,7 +159,17 @@ class Detector:
             float(last["frac_4xx_window"].iloc[0]),
         )
         verdict, reason = self._decide(entry.ip, rf, iso_flag, rate)
+
+        # Observe-only behavioral score over this IP's entries in the buffer
+        # (best-effort: bounded by the tailer buffer, not a full session).
+        behavior_score, behavior_reason = 0.0, ""
+        if self.behavior is not None:
+            same_ip = [e for e in window if e.ip == entry.ip]
+            feats = session_features(same_ip, self.geoip, self.config.home_country)
+            behavior_score, behavior_reason = self.behavior.score_session(feats)
+
         return DetectionResult(
             entry=entry, rf_score=rf, iso_score=iso_score, rate_score=rate,
-            verdict=verdict, reason=reason,
+            verdict=verdict, reason=reason, country=self.geoip.country(entry.ip),
+            behavior_score=behavior_score, behavior_reason=behavior_reason,
         )

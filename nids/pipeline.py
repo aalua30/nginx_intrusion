@@ -43,6 +43,9 @@ def handle_result(
         rate_score=result.rate_score, verdict=result.verdict,
         reason=result.reason,
         action=("block" if result.verdict == 1 else "none"),
+        behavior_score=result.behavior_score,
+        behavior_reason=result.behavior_reason,
+        country=result.country,
     )
 
     # Fingerprint only malicious requests — the collection exists to explain
@@ -66,6 +69,9 @@ def handle_batch(store: Store, blocker: Blocker, results: Sequence[DetectionResu
     of unique offending IPs. Returns the list of IPs blocked.
     """
     ip_reasons: dict[str, str] = {}
+    fp_ids: list[str] = []
+    fp_texts: list[str] = []
+    fp_metas: list[dict] = []
     for r in results:
         e = r.entry
         event_id = store.add_event(e, commit=False)
@@ -73,15 +79,19 @@ def handle_batch(store: Store, blocker: Blocker, results: Sequence[DetectionResu
             event_id=event_id, ip=e.ip, ts_iso=e.ts.isoformat(),
             rf_score=r.rf_score, iso_score=r.iso_score, rate_score=r.rate_score,
             verdict=r.verdict, reason=r.reason,
-            action=("block" if r.verdict == 1 else "none"), commit=False,
+            action=("block" if r.verdict == 1 else "none"),
+            behavior_score=r.behavior_score, behavior_reason=r.behavior_reason,
+            country=r.country, commit=False,
         )
         if r.verdict == 1:
-            store.add_fingerprint(
-                doc_id=f"evt-{event_id}",
-                text=fingerprint_text(e),
-                metadata={"ip": e.ip, "verdict": 1, "reason": r.reason},
-            )
+            fp_ids.append(f"evt-{event_id}")
+            fp_texts.append(fingerprint_text(e))
+            fp_metas.append({"ip": e.ip, "verdict": 1, "reason": r.reason})
             # First reason wins for a given IP (keeps the earliest trigger).
             ip_reasons.setdefault(e.ip, r.reason)
     store.commit()
+    # One ChromaDB call for every fingerprint in the batch, not one per row —
+    # a single upsert() measured ~340ms on this machine, so hundreds of rows
+    # in a loop turned a 2s write into several minutes.
+    store.add_fingerprints_batch(fp_ids, fp_texts, fp_metas)
     return blocker.block_many(ip_reasons)
