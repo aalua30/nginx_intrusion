@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 import statistics
+from collections import deque
+from dataclasses import dataclass, field
 from typing import Sequence
 
 from .geoip import PRIVATE, UNKNOWN, GeoIP
@@ -63,6 +65,71 @@ def sessionize(
         if current:
             sessions.append(current)
     return sessions
+
+
+DEFAULT_MAX_SESSION_ENTRIES = 1000
+
+
+@dataclass
+class LiveSession:
+    """An open (still-growing) session for one IP in the live tailer."""
+
+    ip: str
+    start_iso: str          # identifies the session row in behavior_sessions
+    start_ts: float
+    last_ts: float
+    entry_page: str         # kept separately: `entries` may be capped
+    total_requests: int
+    entries: deque
+
+
+class LiveSessionTracker:
+    """Track the open session per IP while tailing a log.
+
+    :func:`sessionize` needs the whole log up front, which the tailer never
+    has: it sees one request at a time and a session only ends when the IP
+    goes quiet. This keeps each IP's open session in memory, rolls it over
+    once the idle gap is exceeded, and bounds memory two ways — the retained
+    entries per session are capped, and sessions idle past the gap are pruned.
+    """
+
+    _PRUNE_EVERY = 500  # updates between sweeps for closed sessions
+
+    def __init__(
+        self, gap_seconds: int, max_entries: int = DEFAULT_MAX_SESSION_ENTRIES
+    ):
+        self.gap_seconds = gap_seconds
+        self.max_entries = max_entries
+        self._sessions: dict[str, LiveSession] = {}
+        self._since_prune = 0
+
+    def update(self, entry: LogEntry) -> LiveSession:
+        """Add ``entry`` to its IP's session and return that session."""
+        t = entry.ts.timestamp()
+        sess = self._sessions.get(entry.ip)
+        if sess is None or (t - sess.last_ts) > self.gap_seconds:
+            sess = LiveSession(
+                ip=entry.ip, start_iso=entry.ts.isoformat(), start_ts=t, last_ts=t,
+                entry_page=entry.path, total_requests=0,
+                entries=deque(maxlen=self.max_entries),
+            )
+            self._sessions[entry.ip] = sess
+        sess.last_ts = t
+        sess.total_requests += 1
+        sess.entries.append(entry)
+        self._maybe_prune(t)
+        return sess
+
+    def _maybe_prune(self, now: float) -> None:
+        """Drop sessions that have been idle longer than the gap (closed)."""
+        self._since_prune += 1
+        if self._since_prune < self._PRUNE_EVERY:
+            return
+        self._since_prune = 0
+        cutoff = now - self.gap_seconds
+        stale = [ip for ip, s in self._sessions.items() if s.last_ts < cutoff]
+        for ip in stale:
+            del self._sessions[ip]
 
 
 def session_features(

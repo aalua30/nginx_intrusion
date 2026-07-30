@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS behavior_sessions (
     reason         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_score ON behavior_sessions(behavior_score);
+-- Non-unique on purpose: upsert_session looks a session up by (ip, start_ts),
+-- but a UNIQUE index could not be created on DBs holding duplicates from
+-- earlier runs.
+CREATE INDEX IF NOT EXISTS idx_sessions_ip_start ON behavior_sessions(ip, start_ts);
 
 CREATE TABLE IF NOT EXISTS blocklist (
     ip          TEXT PRIMARY KEY,
@@ -188,19 +192,44 @@ class Store:
         ))
 
     # ------------------------------------------------------- behavior_sessions
-    def add_session(
+    def upsert_session(
         self, ip: str, start_ts: str, end_ts: str, n_requests: int,
         entry_page: str, visited_login: int, country: str,
         behavior_score: float, reason: str, commit: bool = True,
     ) -> None:
-        self.conn.execute(
-            """INSERT INTO behavior_sessions
-               (ip, start_ts, end_ts, n_requests, entry_page, visited_login,
-                country, behavior_score, reason)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
-            (ip, start_ts, end_ts, n_requests, entry_page, visited_login,
-             country, behavior_score, reason),
-        )
+        """Insert a session row, or rewrite it if that session already exists.
+
+        A session is identified by ``(ip, start_ts)``. The live tailer calls
+        this repeatedly as an open session grows, so it must update in place
+        rather than append. It also makes a repeated batch ``detect`` over the
+        same log idempotent instead of duplicating every session row.
+
+        Matching is done with a SELECT rather than ``ON CONFLICT`` so no UNIQUE
+        index is required — an index could not be added to databases that
+        already contain duplicate rows from earlier runs.
+        """
+        row = self.conn.execute(
+            "SELECT id FROM behavior_sessions WHERE ip=? AND start_ts=?",
+            (ip, start_ts),
+        ).fetchone()
+        if row is None:
+            self.conn.execute(
+                """INSERT INTO behavior_sessions
+                   (ip, start_ts, end_ts, n_requests, entry_page, visited_login,
+                    country, behavior_score, reason)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (ip, start_ts, end_ts, n_requests, entry_page, visited_login,
+                 country, behavior_score, reason),
+            )
+        else:
+            self.conn.execute(
+                """UPDATE behavior_sessions
+                   SET end_ts=?, n_requests=?, entry_page=?, visited_login=?,
+                       country=?, behavior_score=?, reason=?
+                   WHERE id=?""",
+                (end_ts, n_requests, entry_page, visited_login, country,
+                 behavior_score, reason, row["id"]),
+            )
         if commit:
             self.conn.commit()
 

@@ -19,7 +19,7 @@ from .features import build_features
 from .geoip import UNKNOWN, GeoIP
 from .models import Models, RateDetector
 from .parser import LogEntry
-from .sessions import session_features, sessionize
+from .sessions import LiveSessionTracker, session_features, sessionize
 from .store import Store
 
 
@@ -54,6 +54,8 @@ class Detector:
         # Optional observe-only behavioral model + country enrichment.
         self.behavior = behavior
         self.geoip = geoip or GeoIP(self.config)
+        # Open per-IP sessions for the streaming path (see evaluate_stream).
+        self.live_sessions = LiveSessionTracker(self.config.session_gap_seconds)
 
     def _allowlisted(self, ip: str) -> bool:
         return self.config.is_allowlisted(ip)
@@ -125,7 +127,7 @@ class Detector:
                 if r is not None:
                     r.behavior_score = score
                     r.behavior_reason = reason
-            self.store.add_session(
+            self.store.upsert_session(
                 ip=session[0].ip,
                 start_ts=session[0].ts.isoformat(),
                 end_ts=session[-1].ts.isoformat(),
@@ -160,13 +162,28 @@ class Detector:
         )
         verdict, reason = self._decide(entry.ip, rf, iso_flag, rate)
 
-        # Observe-only behavioral score over this IP's entries in the buffer
-        # (best-effort: bounded by the tailer buffer, not a full session).
+        # Observe-only behavioral score over this IP's *open session*. The
+        # caller's buffer only spans rate_window_seconds (10s by default), far
+        # too short to be a session, so the tracker keeps the real one and the
+        # session's row is rewritten in place as it grows.
         behavior_score, behavior_reason = 0.0, ""
         if self.behavior is not None:
-            same_ip = [e for e in window if e.ip == entry.ip]
-            feats = session_features(same_ip, self.geoip, self.config.home_country)
+            sess = self.live_sessions.update(entry)
+            feats = session_features(
+                list(sess.entries), self.geoip, self.config.home_country
+            )
             behavior_score, behavior_reason = self.behavior.score_session(feats)
+            self.store.upsert_session(
+                ip=entry.ip,
+                start_ts=sess.start_iso,
+                end_ts=entry.ts.isoformat(),
+                n_requests=sess.total_requests,
+                entry_page=sess.entry_page,
+                visited_login=int(feats.get("visited_login", 0.0)),
+                country=feats.get("_country", UNKNOWN),
+                behavior_score=behavior_score,
+                reason=behavior_reason,
+            )
 
         return DetectionResult(
             entry=entry, rf_score=rf, iso_score=iso_score, rate_score=rate,
