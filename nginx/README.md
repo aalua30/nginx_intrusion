@@ -25,6 +25,51 @@ validate the config and only then `nginx -s reload`. If the `nginx` binary is no
 on PATH (as on a dev box without nginx installed), it logs the intended command
 instead of failing.
 
+## Running as a non-root user (sudo)
+
+`watch`/`detect` normally need root to run `nginx -t` and reload nginx. Rather
+than hand-editing `NIDS_VALIDATE_CMD`/`NIDS_RELOAD_CMD` to embed `sudo`
+yourself, set `USE_SUDO=true` (in `.env` or the real environment) and leave
+those two commands as their plain defaults — NIDS prefixes both with `sudo`
+at call time (see `nids/blocker.py`).
+
+1. Find the exact binary paths (they vary by distro — don't guess):
+   ```sh
+   which nginx
+   which systemctl
+   ```
+2. Create a dedicated sudoers drop-in (always via `visudo`, which syntax-checks
+   before saving — never edit `/etc/sudoers` directly):
+   ```sh
+   sudo visudo -f /etc/sudoers.d/nids-oper
+   ```
+   Add exactly the two commands NIDS needs, using the real user that runs NIDS
+   (e.g. `oper`) and the paths from step 1 — no wildcards, no other commands:
+   ```
+   oper ALL=(root) NOPASSWD: /usr/sbin/nginx -t
+   oper ALL=(root) NOPASSWD: /usr/bin/systemctl reload nginx
+   ```
+   (Swap the second line for `/usr/sbin/nginx -s reload` if you reload nginx
+   directly instead of via systemd — just make sure it matches `NIDS_RELOAD_CMD`.)
+3. Fix permissions (`visudo` normally does this, but confirm):
+   ```sh
+   sudo chmod 0440 /etc/sudoers.d/nids-oper
+   sudo chown root:root /etc/sudoers.d/nids-oper
+   ```
+4. Test as the NIDS user, not as yourself — `-n` fails instead of prompting if
+   a password would still be required:
+   ```sh
+   sudo -u oper sudo -n /usr/sbin/nginx -t
+   sudo -u oper sudo -n /usr/bin/systemctl reload nginx
+   ```
+5. Set `USE_SUDO=true` and leave `NIDS_VALIDATE_CMD`/`NIDS_RELOAD_CMD` at their
+   plain defaults (`nginx -t` / `nginx -s reload`, or override the reload
+   command to `systemctl reload nginx` if that's what you scoped in step 2).
+
+This keeps the passwordless grant as narrow as possible: only these two exact
+command lines run without a password, with absolute paths so a `PATH` trick
+can't substitute a different binary.
+
 ## Configuration
 
 Override via environment variables (see `nids/config.py`):
