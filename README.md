@@ -88,6 +88,10 @@ Runtime state lives under `data/` (SQLite DB, joblib models, Chroma store) and
 See [`nginx/README.md`](nginx/README.md). In short: add
 `include /path/nginx/blocklist.conf;` to your `http`/`server` block, ensure the
 NIDS user may run `nginx -s reload`, and run `python nids.py watch` as a service.
+If NIDS runs as a non-root user, set `USE_SUDO=true` (in `.env` or the real
+environment) so `nginx -t`/the reload command run via `sudo` — see
+[`nginx/README.md`](nginx/README.md#running-as-a-non-root-user-sudo) for the
+matching sudoers setup.
 
 ## Tests
 
@@ -104,3 +108,9 @@ All thresholds are environment-overridable (`NIDS_RF_THRESHOLD`,
 default 1800), `NIDS_HOME_COUNTRY` (default `MX`; public IPs from other
 countries count as "foreign"), `NIDS_BEHAVIOR_CONTAMINATION`. See
 `nids/config.py`.
+
+Any of these can also be set in a `.env` file at the project root (loaded
+automatically via `python-dotenv`; real environment variables still win).
+One notable non-`NIDS_`-prefixed variable: `USE_SUDO` (default `false`) —
+prefixes `nginx -t`/the reload command with `sudo`, for running NIDS as a
+non-root user. See [`nginx/README.md`](nginx/README.md#running-as-a-non-root-user-sudo).
