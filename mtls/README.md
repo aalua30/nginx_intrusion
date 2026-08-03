@@ -1,0 +1,156 @@
+# mTLS client-certificate "2FA" for nginx
+
+nginx requires a valid client certificate — issued by a private CA this
+subsystem runs — on the TLS handshake, before a request reaches the backend.
+Revocation is enforced live via an OCSP responder reading MySQL directly, so
+revoking a certificate takes effect immediately with **no nginx reload**.
+
+This is additive to the NIDS package: it does not import from `nids/` and
+does not affect its behavior. It reuses `nids/config.py`'s env-var
+conventions and `nids/blocker.py`'s atomic-write / validate-then-reload /
+`USE_SUDO` pattern (duplicated, not imported, to stay decoupled).
+
+## Locked design choices
+
+- **Client scope: Windows only** — Chrome/Edge via the Windows certificate
+  store (`certutil`). Firefox's separate NSS db, Linux, and macOS are not
+  covered by `mtls/client/install-client-cert.ps1`.
+- **Revocation: OCSP**, not a CRL. `mtls_cli.py serve-ocsp` must be running
+  (as a real service, not a one-shot) for nginx to validate client certs.
+- **Issuance model**: this tool generates the client's keypair itself (not a
+  CSR flow), because the deliverable is a ready-to-import password-protected
+  `.p12`. The server therefore briefly holds the plaintext private key
+  in-process during `issue`/`renew`, before it's packaged and written to
+  your `--out` path. No private key is ever written to MySQL or left on
+  disk after that. A CSR-based flow (client keeps sole key custody from the
+  start) is a possible future enhancement, not implemented here.
+- **Delivery**: `issue`/`renew` print the `.p12` path and a one-time
+  passphrase to your terminal. Relaying both to the end user (ideally over
+  two different channels) is the admin's job, through whatever secure
+  channel your org already uses. **No download portal or web UI is built.**
+
+## Setup
+
+```sh
+pip install -r requirements.txt        # adds cryptography, pymysql
+```
+
+1. **Confirm your MySQL/MariaDB credentials.** Defaults assume the local
+   XAMPP MariaDB (`127.0.0.1:3306`, user `root`, blank password) — confirm
+   the real root password before relying on that default; override with
+   `MTLS_DB_HOST`/`MTLS_DB_PORT`/`MTLS_DB_USER`/`MTLS_DB_PASSWORD`/
+   `MTLS_DB_NAME`.
+2. `python mtls_cli.py init-ca` — creates the root CA + delegated
+   OCSP-signing cert under `data/mtls/ca/` (gitignored). Refuses to
+   overwrite an existing CA unless you pass `--force` (which invalidates
+   every previously issued client certificate).
+3. `python mtls_cli.py init-db` — creates the `mtls` database + schema
+   (idempotent).
+4. `python mtls_cli.py issue --username alice --out .\alice.p12` — issues a
+   certificate, writes the `.p12`, and prints the one-time passphrase.
+5. Get `alice.p12` + the passphrase to Alice through your org's existing
+   secure channel, then have her run (on her Windows machine):
+   ```powershell
+   .\install-client-cert.ps1 -PfxPath .\alice.p12
+   ```
+6. `python mtls_cli.py deploy-nginx` — writes `nginx/mtls.conf` and reloads
+   nginx (or logs the intended reload if nginx isn't installed here).
+7. Run the OCSP responder as a persistent service:
+   `python mtls_cli.py serve-ocsp` (see the systemd unit template below for
+   a real Linux host).
+8. Add one more `include` line inside your `server { listen 443 ssl; ... }`
+   block:
+   ```nginx
+   server {
+       listen 443 ssl;
+       include /path/to/nginx_intrusion/nginx/mtls.conf;
+       include /path/to/nginx_intrusion/nginx/blocklist.conf;  # NIDS, unrelated but coexists fine
+       ...
+   }
+   ```
+
+Requires **nginx >= 1.19.5** for `ssl_ocsp`/`ssl_ocsp_responder` on client
+certificates.
+
+## Managing certificates
+
+```sh
+python mtls_cli.py list [--status valid|revoked]
+python mtls_cli.py show --serial SERIAL
+python mtls_cli.py revoke --serial SERIAL --reason "lost device"
+python mtls_cli.py renew --serial SERIAL --out .\alice-new.p12
+```
+
+`revoke` takes effect immediately — the next OCSP query for that serial
+answers `REVOKED` with no responder restart and no nginx reload. `renew`
+issues a **new** keypair + certificate (new serial) for the same user; it
+does **not** revoke the old serial — revoke it explicitly if that's what you
+want (renewal doesn't imply compromise).
+
+## Configuration
+
+All values are environment-overridable (see `mtls/config.py`), loaded from
+the same `.env` file NIDS uses:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MTLS_CA_DIR` | `data/mtls/ca` | Where CA/OCSP-signer key material lives |
+| `MTLS_CA_DAYS` | `3650` | Root CA validity (days) |
+| `MTLS_OCSP_SIGNER_DAYS` | `90` | Delegated OCSP-signer cert validity (days) |
+| `MTLS_CLIENT_CERT_DAYS` | `365` | Default validity for issued client certs |
+| `MTLS_ORG_NAME` | `NGINX-IDS-mTLS` | Organization name in issued certs |
+| `MTLS_DB_HOST` / `MTLS_DB_PORT` / `MTLS_DB_USER` / `MTLS_DB_PASSWORD` / `MTLS_DB_NAME` | `127.0.0.1` / `3306` / `root` / `` / `mtls` | MySQL connection |
+| `MTLS_OCSP_BIND` / `MTLS_OCSP_PORT` | `0.0.0.0` / `8888` | OCSP responder listen address |
+| `MTLS_OCSP_CACHE_TTL` | `0` | Seconds to cache a lookup before re-querying MySQL. **Keep at 0** for immediate revocation — a nonzero value is an explicit opt-out that reopens a revocation-latency window, not a recommended tuning. |
+| `MTLS_OCSP_RESPONSE_VALIDITY` | `300` | How long (seconds) each signed OCSP response claims to be valid for |
+| `MTLS_CONF_PATH` | `nginx/mtls.conf` | Generated nginx snippet path |
+| `MTLS_OCSP_RESPONDER_URL` | `http://127.0.0.1:8888/ocsp` | URL nginx's `ssl_ocsp_responder` queries |
+| `MTLS_NGINX_BIN` / `MTLS_RELOAD_CMD` / `MTLS_VALIDATE_CMD` | `nginx` / `nginx -s reload` / `nginx -t` | Same shape as NIDS's equivalents |
+| `USE_SUDO` | `false` | **Bare**, shared with NIDS's `USE_SUDO` — one operator-facing "does this box need sudo for nginx" toggle, not duplicated per subsystem. |
+
+In production, bind the OCSP responder to an internal-only interface via
+`MTLS_OCSP_BIND` — the endpoint needs no auth of its own (normal for OCSP),
+but shouldn't be needlessly internet-facing.
+
+## Running the OCSP responder as a systemd service
+
+```ini
+[Unit]
+Description=mTLS OCSP responder
+After=network.target mysql.service
+
+[Service]
+ExecStart=/usr/bin/python3 /path/to/nginx_intrusion/mtls_cli.py serve-ocsp --port 8888
+Restart=on-failure
+User=mtls-oper
+WorkingDirectory=/path/to/nginx_intrusion
+
+[Install]
+WantedBy=multi-user.target
+```
+
+If nginx itself needs `sudo` to validate/reload (non-root operator, e.g. the
+`oper` user from the NIDS runbook), see
+[`../nginx/README.md`](../nginx/README.md#running-as-a-non-root-user-sudo)
+for the sudoers setup — `USE_SUDO=true` is shared between NIDS and this
+subsystem.
+
+## Client-side install caveats (read before relying on this)
+
+`mtls/client/install-client-cert.ps1` imports with `NoExport` and deletes the
+local `.p12` afterward, but:
+
+- `NoExport` only blocks *future* re-export from the Windows store. It does
+  nothing about the plaintext key that already existed in the `.p12` file
+  and in memory during import.
+- Deleting the `.p12` is best-effort, not a secure erase — on SSDs and many
+  journaling filesystems the underlying bytes can remain recoverable.
+
+These are accepted residual risks of the "server generates the key" model
+described above, not oversights.
+
+## Out of scope
+
+CSR-based issuance; a secure-download portal for delivering `.p12`s;
+Firefox/Linux/macOS client install support; a CRL fallback alongside OCSP;
+OCSP-responder clustering/HA.

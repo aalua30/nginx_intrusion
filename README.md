@@ -93,6 +93,14 @@ environment) so `nginx -t`/the reload command run via `sudo` — see
 [`nginx/README.md`](nginx/README.md#running-as-a-non-root-user-sudo) for the
 matching sudoers setup.
 
+## mTLS client-certificate 2FA
+
+A separate, additive subsystem (`mtls/`, `mtls_cli.py`) that has nginx require
+a valid client certificate — issued by a private CA it runs, tracked in
+MySQL, revoked live via an OCSP responder (no nginx reload needed) — as a
+second factor ahead of the application. See
+[`mtls/README.md`](mtls/README.md).
+
 ## Tests
 
 ```sh

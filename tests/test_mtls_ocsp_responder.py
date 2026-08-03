@@ -1,0 +1,127 @@
+"""Tests for mtls/ocsp_responder.py.
+
+The first three tests pin the core promise of this subsystem: revoke() takes
+effect immediately, with no responder restart and no cache, when
+MTLS_OCSP_CACHE_TTL=0 (the default). Requires a real local MariaDB; skips
+cleanly when unreachable.
+"""
+
+import http.client
+import threading
+import time
+import uuid
+from http.server import ThreadingHTTPServer
+
+import pymysql
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.x509 import ocsp
+
+from mtls import ca, certmanager, db, ocsp_responder
+from mtls.config import Config
+
+
+def _mysql_available() -> bool:
+    try:
+        conn = pymysql.connect(host="127.0.0.1", port=3306, user="root", password="", connect_timeout=2)
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+
+pytestmark = pytest.mark.skipif(not _mysql_available(), reason="local MariaDB not reachable")
+
+
+@pytest.fixture
+def env(tmp_path):
+    """A CA + DB + one issued cert, ready to build OCSP requests against."""
+    name = f"mtls_test_{uuid.uuid4().hex[:12]}"
+    cfg = Config(
+        ca_dir=tmp_path / "ca", ca_key_path=tmp_path / "ca" / "root_ca.key.pem",
+        ca_cert_path=tmp_path / "ca" / "root_ca.cert.pem",
+        ocsp_key_path=tmp_path / "ca" / "ocsp.key.pem", ocsp_cert_path=tmp_path / "ca" / "ocsp.cert.pem",
+        db_name=name,
+    )
+    root_key, root_cert = ca.generate_root_ca(cfg, "Test Root")
+    ca.generate_ocsp_signer(cfg, root_key, root_cert)
+    db.init_schema(cfg)
+    result = certmanager.issue(cfg, "alice", tmp_path / "alice.p12", days=30)
+
+    conn = db.get_connection(cfg)
+    row = db.get_certificate_by_serial(conn, result.serial)
+    conn.close()
+    from cryptography import x509
+    client_cert = x509.load_der_x509_certificate(row["cert_der"])
+
+    req = ocsp.OCSPRequestBuilder().add_certificate(client_cert, root_cert, hashes.SHA256()).build()
+    req_der = req.public_bytes(serialization.Encoding.DER)
+
+    yield cfg, result, req, req_der
+
+    conn = db.get_connection(cfg, database="")
+    with conn.cursor() as cur:
+        cur.execute(f"DROP DATABASE IF EXISTS `{name}`")
+    conn.close()
+
+
+def test_build_ocsp_response_is_good_for_a_valid_certificate(env):
+    cfg, result, req, req_der = env
+    resp = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req, cfg))
+    assert resp.certificate_status == ocsp.OCSPCertStatus.GOOD
+
+
+def test_revoke_flips_the_same_request_to_revoked_with_no_restart(env):
+    cfg, result, req, req_der = env
+    resp1 = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req, cfg))
+    assert resp1.certificate_status == ocsp.OCSPCertStatus.GOOD
+
+    certmanager.revoke(cfg, result.serial, "compromised")
+
+    resp2 = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req, cfg))
+    assert resp2.certificate_status == ocsp.OCSPCertStatus.REVOKED
+
+
+def test_unknown_serial_reports_unknown_status(env):
+    cfg, result, req, req_der = env
+    certmanager.revoke(cfg, result.serial, "irrelevant")  # not the point; just changes DB state
+    # Build a request for a serial that was never issued.
+    from cryptography import x509
+    import datetime
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "nobody")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    _, root_cert = ca.load_root_ca(cfg)
+    never_issued = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(root_cert.subject).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    req2 = ocsp.OCSPRequestBuilder().add_certificate(never_issued, root_cert, hashes.SHA256()).build()
+    resp = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req2, cfg))
+    assert resp.certificate_status == ocsp.OCSPCertStatus.UNKNOWN
+
+
+def test_real_http_round_trip(env):
+    cfg, result, req, req_der = env
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ocsp_responder.OCSPHandler)
+    server.mtls_config = cfg
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    time.sleep(0.1)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/ocsp", body=req_der, headers={"Content-Type": "application/ocsp-request"})
+        http_resp = conn.getresponse()
+        assert http_resp.status == 200
+        assert http_resp.getheader("Content-Type") == "application/ocsp-response"
+        body = http_resp.read()
+        parsed = ocsp.load_der_ocsp_response(body)
+        assert parsed.certificate_status == ocsp.OCSPCertStatus.GOOD
+    finally:
+        server.shutdown()
+        server.server_close()

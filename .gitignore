@@ -10,6 +10,12 @@ logs/
 # Generated blocklist state
 nginx/blocklist.conf
 
+# mTLS CA key material + generated nginx snippet + issued client bundles
+data/mtls/
+nginx/mtls.conf
+*.p12
+*.pfx
+
 # Local per-deployment overrides
 .env
 

@@ -1,0 +1,157 @@
+"""A small, real OCSP responder that answers revocation status live from
+MySQL — no CRL file, no nginx reload on revoke.
+
+Stdlib ``http.server.ThreadingHTTPServer`` only (no new web framework
+dependency). Each request opens/closes its own PyMySQL connection — no
+pooling library, acceptable at this feature's expected QPS (gating a
+specific app's login, not general traffic).
+
+``MTLS_OCSP_CACHE_TTL`` defaults to 0 ("always query MySQL live") so
+``revoke()`` takes effect immediately. A nonzero value is an explicit
+opt-out that reopens a revocation-latency window — see mtls/README.md.
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.x509 import ocsp
+from cryptography.x509.oid import NameOID
+
+from . import ca, db
+from .config import Config
+
+log = logging.getLogger("mtls.ocsp_responder")
+
+# serial -> (row_or_None, fetched_at) — only used when config.ocsp_cache_ttl > 0.
+_cache: dict[str, tuple[dict | None, float]] = {}
+
+
+def _dummy_cert_with_serial(serial: int) -> x509.Certificate:
+    """A throwaway, never-persisted self-signed cert whose only purpose is
+    to carry ``serial_number`` into OCSPResponseBuilder.add_response() for a
+    serial we have no DB row for (OCSPCertStatus.UNKNOWN). The builder reads
+    the certID's serial number from this object; nothing about it is ever
+    shown to a client or trusted for anything."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "unknown")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(serial)
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+
+
+def _lookup(config: Config, serial: str) -> dict | None:
+    if config.ocsp_cache_ttl > 0:
+        cached = _cache.get(serial)
+        if cached is not None and (time.time() - cached[1]) < config.ocsp_cache_ttl:
+            return cached[0]
+    conn = db.get_connection(config)
+    try:
+        row = db.get_certificate_by_serial(conn, serial)
+    finally:
+        conn.close()
+    if config.ocsp_cache_ttl > 0:
+        _cache[serial] = (row, time.time())
+    return row
+
+
+def build_ocsp_response(ocsp_req: ocsp.OCSPRequest, config: Config) -> bytes:
+    _, root_cert = ca.load_root_ca(config)
+    ocsp_key, ocsp_cert = ca.load_ocsp_signer(config)
+
+    serial = ocsp_req.serial_number
+    row = _lookup(config, str(serial))
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    next_update = now + datetime.timedelta(seconds=config.ocsp_response_validity_seconds)
+
+    if row is None:
+        cert = _dummy_cert_with_serial(serial)
+        cert_status = ocsp.OCSPCertStatus.UNKNOWN
+        revocation_time = None
+        revocation_reason = None
+    else:
+        cert = x509.load_der_x509_certificate(row["cert_der"])
+        if row["status"] == "revoked":
+            cert_status = ocsp.OCSPCertStatus.REVOKED
+            revoked_at = row["revoked_at"]
+            revocation_time = revoked_at.replace(tzinfo=datetime.timezone.utc)
+            revocation_reason = x509.ReasonFlags.unspecified
+        else:
+            cert_status = ocsp.OCSPCertStatus.GOOD
+            revocation_time = None
+            revocation_reason = None
+
+    builder = (
+        ocsp.OCSPResponseBuilder()
+        .add_response(
+            cert=cert, issuer=root_cert, algorithm=hashes.SHA256(),
+            cert_status=cert_status, this_update=now, next_update=next_update,
+            revocation_time=revocation_time, revocation_reason=revocation_reason,
+        )
+        .responder_id(ocsp.OCSPResponderEncoding.HASH, ocsp_cert)
+    )
+    response = builder.sign(ocsp_key, hashes.SHA256())
+    return response.public_bytes(Encoding.DER)
+
+
+class OCSPHandler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:  # noqa: N802 - stdlib-mandated name
+        if self.path != "/ocsp":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", 0))
+        der_request = self.rfile.read(length)
+        try:
+            ocsp_req = ocsp.load_der_ocsp_request(der_request)
+        except Exception:
+            log.warning("malformed OCSP request from %s", self.client_address)
+            response = ocsp.OCSPResponseBuilder.build_unsuccessful(
+                ocsp.OCSPResponseStatus.MALFORMED_REQUEST
+            )
+            self._respond(response.public_bytes(Encoding.DER))
+            return
+
+        try:
+            body = build_ocsp_response(ocsp_req, self.server.mtls_config)  # type: ignore[attr-defined]
+        except Exception:
+            log.exception("failed to build OCSP response")
+            self.send_error(500)
+            return
+        self._respond(body)
+
+    def _respond(self, body: bytes) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "application/ocsp-response")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002 - stdlib signature
+        log.info("%s - %s", self.client_address[0], format % args)
+
+
+def serve(config: Config, bind: str | None = None, port: int | None = None) -> None:
+    """Run the OCSP responder until Ctrl+C. Blocking call."""
+    host = bind or config.ocsp_bind
+    listen_port = port or config.ocsp_port
+    server = ThreadingHTTPServer((host, listen_port), OCSPHandler)
+    server.mtls_config = config  # type: ignore[attr-defined]
+    log.info("OCSP responder listening on %s:%d", host, listen_port)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
