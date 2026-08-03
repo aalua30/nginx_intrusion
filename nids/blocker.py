@@ -5,7 +5,8 @@ Production-real and dev-safe with the same code:
 * The blocklist file is written **atomically** (temp file + ``os.replace``) so a
   live nginx never reads a half-written include.
 * Before reloading, ``nginx -t`` validates the configuration; only then is
-  ``nginx -s reload`` (or the configured command) run.
+  ``nginx -s reload`` (or the configured command) run. Both are prefixed with
+  ``sudo`` when ``USE_SUDO=true`` (see ``nids/config.py``).
 * If the nginx binary is absent (as on this dev PC) the reload is **logged**
   rather than executed, so nothing crashes locally while the exact same code
   enforces on a real host.
@@ -127,15 +128,16 @@ class Blocker:
                 self.config.reload_cmd, self.config.validate_cmd,
             )
             return False
+        sudo = ["sudo"] if self.config.use_sudo else []
         try:
             validate = subprocess.run(
-                self.config.validate_cmd.split(), capture_output=True, text=True
+                sudo + self.config.validate_cmd.split(), capture_output=True, text=True
             )
             if validate.returncode != 0:
                 log.error("nginx config test failed; not reloading: %s", validate.stderr)
                 return False
             reload = subprocess.run(
-                self.config.reload_cmd.split(), capture_output=True, text=True
+                sudo + self.config.reload_cmd.split(), capture_output=True, text=True
             )
             if reload.returncode != 0:
                 log.error("nginx reload failed: %s", reload.stderr)

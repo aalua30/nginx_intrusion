@@ -10,6 +10,9 @@ logs/
 # Generated blocklist state
 nginx/blocklist.conf
 
+# Local per-deployment overrides
+.env
+
 # Python
 __pycache__/
 *.pyc

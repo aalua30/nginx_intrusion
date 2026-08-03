@@ -12,8 +12,20 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 # Project root = the directory that contains the ``nids`` package.
 ROOT = Path(__file__).resolve().parent.parent
+
+# Values already set in the real environment win; .env only fills gaps.
+load_dotenv(ROOT / ".env")
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    val = os.environ.get(name)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _env(name: str, default: str) -> str:
@@ -63,6 +75,10 @@ class Config:
     # Command run after the blocklist changes. Split on spaces for subprocess.
     reload_cmd: str = field(default_factory=lambda: _env("RELOAD_CMD", "nginx -s reload"))
     validate_cmd: str = field(default_factory=lambda: _env("VALIDATE_CMD", "nginx -t"))
+    # Prefix validate/reload with `sudo` (see nids/blocker.py). Set USE_SUDO=false
+    # when NIDS already runs as root (or the commands already embed their own
+    # privilege escalation, e.g. a custom RELOAD_CMD).
+    use_sudo: bool = field(default_factory=lambda: _env_bool("USE_SUDO", False))
     # Never block these (localhost + operator allowlist, comma-separated).
     # Entries may be single IPs ("10.10.3.85") or CIDR networks ("10.10.0.0/16").
     allowlist: tuple[str, ...] = field(

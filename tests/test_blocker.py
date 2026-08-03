@@ -1,5 +1,7 @@
 """Tests for the nginx blocker."""
 
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -54,6 +56,49 @@ def test_unblock_rewrites_file(tmp_path):
     content = cfg.blocklist_path.read_text()
     assert "203.0.113.7" not in content
     assert "deny 198.51.100.9;" in content
+
+
+def test_reload_prefixes_commands_with_sudo_when_enabled(tmp_path, monkeypatch):
+    cfg = Config(
+        data_dir=tmp_path, db_path=tmp_path / "nids.db", model_dir=tmp_path / "models",
+        chroma_dir=tmp_path / "chroma", blocklist_path=tmp_path / "nginx" / "blocklist.conf",
+        nginx_bin=sys.executable,  # a real binary so reload() doesn't short-circuit
+        use_sudo=True,
+    )
+    store = Store(cfg)
+    blocker = Blocker(store, cfg)
+
+    seen_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("nids.blocker.subprocess.run", fake_run)
+    assert blocker.reload() is True
+    assert seen_cmds[0][0] == "sudo" and seen_cmds[0][1:] == cfg.validate_cmd.split()
+    assert seen_cmds[1][0] == "sudo" and seen_cmds[1][1:] == cfg.reload_cmd.split()
+
+
+def test_reload_omits_sudo_when_disabled(tmp_path, monkeypatch):
+    cfg = Config(
+        data_dir=tmp_path, db_path=tmp_path / "nids.db", model_dir=tmp_path / "models",
+        chroma_dir=tmp_path / "chroma", blocklist_path=tmp_path / "nginx" / "blocklist.conf",
+        nginx_bin=sys.executable, use_sudo=False,
+    )
+    store = Store(cfg)
+    blocker = Blocker(store, cfg)
+
+    seen_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("nids.blocker.subprocess.run", fake_run)
+    assert blocker.reload() is True
+    assert seen_cmds[0][0] != "sudo"
+    assert seen_cmds[1][0] != "sudo"
 
 
 def test_expired_blocks_are_swept(tmp_path):
