@@ -31,10 +31,19 @@ def test_write_file_is_atomic_and_contains_expected_directives(tmp_path):
     content = path.read_text()
     assert "ssl_client_certificate" in content
     assert str(cfg.ca_cert_path) in content
-    assert "ssl_verify_client on;" in content
+    assert "ssl_verify_client optional;" in content
     assert "ssl_ocsp on;" in content
     assert cfg.ocsp_responder_url in content
     assert not path.with_suffix(path.suffix + ".tmp").exists()
+
+
+def test_write_file_includes_example_per_location_enforcement_blocks(tmp_path):
+    cfg = _cfg(tmp_path)
+    path = nginx_deploy.write_file(cfg)
+    content = path.read_text()
+    assert "$ssl_client_verify" in content
+    assert "$ssl_client_s_dn" in content
+    assert "location " in content
 
 
 def test_reload_without_nginx_is_safe(tmp_path):

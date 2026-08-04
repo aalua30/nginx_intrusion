@@ -5,6 +5,14 @@ reload + USE_SUDO control flow from nids/blocker.py:105-148 — this keeps
 mtls/ fully decoupled from nids/, so an nginx-focused refactor of one
 subsystem can't silently break the other. See mtls/README.md.
 
+``ssl_verify_client`` is rendered as ``optional``, not ``on``: the TLS
+handshake happens once per connection, before location routing, so it
+can't require a different cert per location by itself. Rendering it
+"optional" lets every location accept the connection either way, and the
+snippet includes example per-location ``if ($ssl_client_verify != SUCCESS)``
+blocks so the operator can pick which locations actually enforce a
+certificate (and optionally which identity, via $ssl_client_s_dn).
+
 Requires nginx >= 1.19.5 for ssl_ocsp/ssl_ocsp_responder on client certs.
 """
 
@@ -28,11 +36,40 @@ _HEADER = (
 )
 
 _BODY = """
-ssl_client_certificate {ca_cert_path};
-ssl_verify_client on;
+ssl_client_certificate __CA_CERT_PATH__;
+ssl_verify_client optional;
 ssl_ocsp on;
-ssl_ocsp_responder {ocsp_responder_url};
+ssl_ocsp_responder __OCSP_RESPONDER_URL__;
 
+# ssl_verify_client is "optional": the TLS handshake happens once per
+# connection, before nginx picks a location, so it can't require a
+# different cert per location on its own. This lets EVERY location accept
+# a connection with or without a client cert, then each location decides
+# for itself whether to enforce one via $ssl_client_verify — copy/adapt the
+# blocks below into the location blocks that need a certificate.
+#
+# Require any valid, unrevoked client certificate for this location:
+#
+#     location /secure/ {
+#         if ($ssl_client_verify != SUCCESS) {
+#             return 403;
+#         }
+#         ...
+#     }
+#
+# Further restrict to a specific identity (e.g. a role encoded in the CN
+# at issuance time — see `mtls_cli.py issue --username admin-alice`):
+#
+#     location /admin/ {
+#         if ($ssl_client_verify != SUCCESS) {
+#             return 403;
+#         }
+#         if ($ssl_client_s_dn !~ "CN=admin-") {
+#             return 403;
+#         }
+#         ...
+#     }
+#
 # Expose the verified client identity to a backend app, e.g.:
 #     proxy_set_header X-SSL-Client-Verify $ssl_client_verify;
 #     proxy_set_header X-SSL-Client-DN     $ssl_client_s_dn;
@@ -40,8 +77,15 @@ ssl_ocsp_responder {ocsp_responder_url};
 
 
 def render_snippet(config: Config) -> str:
+    """Builds the snippet via plain substitution, not str.format — the body
+    contains literal nginx `{ }` blocks (example location directives) that
+    str.format would misparse as placeholders."""
     header = _HEADER.format(when=time.strftime("%Y-%m-%dT%H:%M:%S"))
-    body = _BODY.format(ca_cert_path=config.ca_cert_path, ocsp_responder_url=config.ocsp_responder_url)
+    body = (
+        _BODY
+        .replace("__CA_CERT_PATH__", str(config.ca_cert_path))
+        .replace("__OCSP_RESPONDER_URL__", config.ocsp_responder_url)
+    )
     return header + body
 
 

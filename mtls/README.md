@@ -1,9 +1,11 @@
 # mTLS client-certificate "2FA" for nginx
 
-nginx requires a valid client certificate — issued by a private CA this
-subsystem runs — on the TLS handshake, before a request reaches the backend.
-Revocation is enforced live via an OCSP responder reading MySQL directly, so
-revoking a certificate takes effect immediately with **no nginx reload**.
+nginx accepts a client certificate — issued by a private CA this subsystem
+runs — on the TLS handshake, and each `location` block decides for itself
+whether to require one (and optionally which identity) via
+`$ssl_client_verify`/`$ssl_client_s_dn`. Revocation is enforced live via an
+OCSP responder reading MySQL directly, so revoking a certificate takes
+effect immediately with **no nginx reload**.
 
 This is additive to the NIDS package: it does not import from `nids/` and
 does not affect its behavior. It reuses `nids/config.py`'s env-var
@@ -71,6 +73,44 @@ pip install -r requirements.txt        # adds cryptography, pymysql
 
 Requires **nginx >= 1.19.5** for `ssl_ocsp`/`ssl_ocsp_responder` on client
 certificates.
+
+## Per-location enforcement
+
+The TLS handshake happens once per connection, before nginx picks a
+`location` — so `ssl_client_certificate`/`ssl_verify_client` can't require a
+*different* CA/cert per location within one `server` block. The generated
+`nginx/mtls.conf` therefore sets `ssl_verify_client optional;` (the
+handshake succeeds with or without a client cert) and includes commented
+example blocks for enforcing per-location:
+
+```nginx
+location /secure/ {
+    if ($ssl_client_verify != SUCCESS) {
+        return 403;
+    }
+    ...
+}
+```
+
+To also restrict a location to a specific identity, encode a role/marker in
+the CN at issuance time (e.g. `mtls_cli.py issue --username admin-alice`)
+and match on `$ssl_client_s_dn`:
+
+```nginx
+location /admin/ {
+    if ($ssl_client_verify != SUCCESS) {
+        return 403;
+    }
+    if ($ssl_client_s_dn !~ "CN=admin-") {
+        return 403;
+    }
+    ...
+}
+```
+
+Uncomment/adapt these directly into the `location` blocks of the `server`
+that includes `nginx/mtls.conf`; the snippet itself only sets up the shared
+handshake-level pieces (CA trust + OCSP), not the per-location decisions.
 
 ## Managing certificates
 
