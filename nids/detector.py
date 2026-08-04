@@ -61,15 +61,27 @@ class Detector:
         return self.config.is_allowlisted(ip)
 
     def _decide(self, ip: str, rf: float, iso_outlier: bool, rate: float) -> tuple[int, str]:
+        """Block when RF or the rate detector fires; the Isolation Forest may
+        only corroborate, never decide alone.
+
+        The IsolationForest's ``contamination`` is a *quota*, not a confidence
+        threshold: it labels ~5% of all traffic as an outlier no matter how
+        clean that traffic is. Letting it block unilaterally therefore
+        guarantees a steady stream of false positives (measured on real
+        traffic: 83% of all blocks were ISO-only, 96.7% of those from normal
+        browsers hitting the site's own pages and favicon 404s). It stays in
+        the verdict as a corroborating signal, and its score is still recorded
+        and reported for every request either way.
+        """
         if self._allowlisted(ip):
             return 0, "allowlisted"
         reasons = []
         if rf >= self.config.rf_threshold:
             reasons.append("rf")
-        if iso_outlier:
-            reasons.append("iso")
         if self.rate.is_anomalous(rate):
             reasons.append("rate")
+        if iso_outlier and reasons:  # corroborates an independent signal only
+            reasons.append("iso")
         return (1 if reasons else 0), ",".join(reasons)
 
     def evaluate(self, entries: Sequence[LogEntry]) -> list[DetectionResult]:

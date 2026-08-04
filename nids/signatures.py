@@ -52,6 +52,15 @@ SCANNER_UA_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Static assets a browser fetches on its own (often 404ing harmlessly, e.g.
+# /favicon.ico). Marking them lets the classifier learn they are routine
+# browser noise rather than probing. ``.axd`` covers ASP.NET's WebResource /
+# ScriptResource handlers, which serve bundled static resources in these apps.
+STATIC_ASSET_RE = re.compile(
+    r"\.(ico|css|js|map|jpe?g|png|gif|svg|webp|bmp|woff2?|ttf|eot|axd)$",
+    re.IGNORECASE,
+)
+
 # Characters that are suspicious in a URL when they appear in bulk.
 _SUSPICIOUS_CHARS = set("'\"<>;(){}%|&$`\\")
 
@@ -78,6 +87,21 @@ def is_sensitive_path(path: str) -> bool:
 
 def is_scanner_ua(user_agent: str) -> bool:
     return bool(SCANNER_UA_RE.search(user_agent or ""))
+
+
+def is_static_asset(path: str) -> bool:
+    """True for a path whose extension marks it as a browser-fetched asset."""
+    return bool(STATIC_ASSET_RE.search((path or "").split("?", 1)[0]))
+
+
+def has_referer(referer: str) -> bool:
+    """True when the request carried a real Referer.
+
+    nginx/Apache write a bare ``-`` when the header is absent. In-app
+    navigation normally carries one; direct probes often do not.
+    """
+    ref = (referer or "").strip()
+    return bool(ref) and ref != "-"
 
 
 def suspicious_char_count(text: str) -> int:
