@@ -95,11 +95,13 @@ matching sudoers setup.
 
 ## mTLS client-certificate 2FA
 
-A separate, additive subsystem (`mtls/`, `mtls_cli.py`) that has nginx require
-a valid client certificate — issued by a private CA it runs, tracked in
-MySQL, revoked live via an OCSP responder (no nginx reload needed) — as a
-second factor ahead of the application. See
-[`mtls/README.md`](mtls/README.md).
+A separate, additive subsystem (`mtls/`, `mtls_cli.py`) that has nginx accept
+a client certificate — issued by a private CA it runs, tracked in MySQL,
+revoked live via an OCSP responder (no nginx reload needed) — as a second
+factor ahead of the application. Enforcement is **per-location**, not
+blanket: the generated snippet sets `ssl_verify_client optional` and each
+`location` block opts in individually (optionally restricted to a specific
+certificate identity too). See [`mtls/README.md`](mtls/README.md).
 
 ## Tests
 
