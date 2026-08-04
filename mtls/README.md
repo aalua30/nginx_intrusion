@@ -192,5 +192,4 @@ described above, not oversights.
 ## Out of scope
 
 CSR-based issuance; a secure-download portal for delivering `.p12`s;
-Firefox/Linux/macOS client install support; a CRL fallback alongside OCSP;
-OCSP-responder clustering/HA.
+Firefox/Linux/macOS client install support; OCSP-responder clustering/HA.
