@@ -135,6 +135,42 @@ def test_unknown_serial_reports_unknown_status(env):
     req2 = ocsp.OCSPRequestBuilder().add_certificate(never_issued, root_cert, hashes.SHA256()).build()
     resp = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req2, cfg))
     assert resp.certificate_status == ocsp.OCSPCertStatus.UNKNOWN
+    # Even the UNKNOWN answer must carry a CertID matching the query, or the
+    # client can't tell which certificate it refers to.
+    _assert_certid_matches(req2, resp)
+
+
+def _assert_certid_matches(req, resp) -> None:
+    """A response is only usable if its CertID (issuerNameHash, issuerKeyHash,
+    serial) matches the request's -- otherwise the client reports
+    "certificate status not found in the OCSP response" even though the
+    response parses and verifies fine."""
+    assert resp.issuer_name_hash == req.issuer_name_hash, "issuerNameHash mismatch"
+    assert resp.issuer_key_hash == req.issuer_key_hash, "issuerKeyHash mismatch"
+    assert resp.serial_number == req.serial_number, "serial mismatch"
+
+
+@pytest.mark.parametrize("algorithm", [hashes.SHA1(), hashes.SHA256()], ids=["sha1", "sha256"])
+def test_certid_echoes_the_request_hash_algorithm(env, algorithm):
+    """OpenSSL/nginx build CertIDs with SHA1 by default. Hardcoding SHA256 in
+    the response produced a CertID the client couldn't match to its query,
+    surfacing as "certificate status not found in the OCSP response" (caught
+    in production) -- the response must echo the request's algorithm."""
+    from cryptography import x509
+
+    cfg, result, _, _ = env
+    _, root_cert = ca.load_root_ca(cfg)
+    conn = db.get_connection(cfg)
+    row = db.get_certificate_by_serial(conn, result.serial)
+    conn.close()
+    client_cert = x509.load_der_x509_certificate(row["cert_der"])
+
+    req = ocsp.OCSPRequestBuilder().add_certificate(client_cert, root_cert, algorithm).build()
+    resp = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req, cfg))
+
+    assert resp.hash_algorithm.name == algorithm.name
+    _assert_certid_matches(req, resp)
+    assert resp.certificate_status == ocsp.OCSPCertStatus.GOOD
 
 
 def test_real_http_round_trip_post(env):

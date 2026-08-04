@@ -37,18 +37,25 @@ log = logging.getLogger("mtls.ocsp_responder")
 _cache: dict[str, tuple[dict | None, float]] = {}
 
 
-def _dummy_cert_with_serial(serial: int) -> x509.Certificate:
-    """A throwaway, never-persisted self-signed cert whose only purpose is
-    to carry ``serial_number`` into OCSPResponseBuilder.add_response() for a
-    serial we have no DB row for (OCSPCertStatus.UNKNOWN). The builder reads
-    the certID's serial number from this object; nothing about it is ever
-    shown to a client or trusted for anything."""
+def _dummy_cert_with_serial(serial: int, issuer_cert: x509.Certificate) -> x509.Certificate:
+    """A throwaway, never-persisted cert whose only purpose is to carry the
+    right CertID fields into OCSPResponseBuilder.add_response() for a serial
+    we have no DB row for (OCSPCertStatus.UNKNOWN). Nothing about it is ever
+    shown to a client or trusted for anything.
+
+    Its issuer name MUST be the real issuer's subject: cryptography derives
+    the CertID's issuerNameHash from ``cert.issuer`` (not from the separate
+    ``issuer=`` argument, which only supplies the key hash), so a
+    self-signed placeholder would produce a CertID the client can't match
+    to its own query.
+    """
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "unknown")])
     now = datetime.datetime.now(datetime.timezone.utc)
     return (
         x509.CertificateBuilder()
-        .subject_name(name).issuer_name(name).public_key(key.public_key())
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "unknown")]))
+        .issuer_name(issuer_cert.subject)
+        .public_key(key.public_key())
         .serial_number(serial)
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=1))
@@ -82,7 +89,7 @@ def build_ocsp_response(ocsp_req: ocsp.OCSPRequest, config: Config) -> bytes:
     next_update = now + datetime.timedelta(seconds=config.ocsp_response_validity_seconds)
 
     if row is None:
-        cert = _dummy_cert_with_serial(serial)
+        cert = _dummy_cert_with_serial(serial, root_cert)
         cert_status = ocsp.OCSPCertStatus.UNKNOWN
         revocation_time = None
         revocation_reason = None
@@ -98,10 +105,16 @@ def build_ocsp_response(ocsp_req: ocsp.OCSPRequest, config: Config) -> bytes:
             revocation_time = None
             revocation_reason = None
 
+    # Echo the REQUEST's CertID hash algorithm rather than hardcoding one.
+    # The CertID (issuerNameHash, issuerKeyHash, serial) is algorithm-specific,
+    # so answering a SHA1 request with a SHA256 CertID yields a response the
+    # client can't match to its own query -- nginx logs "certificate status
+    # not found in the OCSP response". OpenSSL/nginx default to SHA1 here,
+    # so this is the common case, not an edge case (caught in production).
     builder = (
         ocsp.OCSPResponseBuilder()
         .add_response(
-            cert=cert, issuer=root_cert, algorithm=hashes.SHA256(),
+            cert=cert, issuer=root_cert, algorithm=ocsp_req.hash_algorithm,
             cert_status=cert_status, this_update=now, next_update=next_update,
             revocation_time=revocation_time, revocation_reason=revocation_reason,
         )
