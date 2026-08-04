@@ -6,11 +6,13 @@ MTLS_OCSP_CACHE_TTL=0 (the default). Requires a real local MariaDB; skips
 cleanly when unreachable.
 """
 
+import base64
 import http.client
 import threading
 import time
 import uuid
 from http.server import ThreadingHTTPServer
+from urllib.parse import quote
 
 import pymysql
 import pytest
@@ -105,7 +107,7 @@ def test_unknown_serial_reports_unknown_status(env):
     assert resp.certificate_status == ocsp.OCSPCertStatus.UNKNOWN
 
 
-def test_real_http_round_trip(env):
+def test_real_http_round_trip_post(env):
     cfg, result, req, req_der = env
     server = ThreadingHTTPServer(("127.0.0.1", 0), ocsp_responder.OCSPHandler)
     server.mtls_config = cfg
@@ -122,6 +124,55 @@ def test_real_http_round_trip(env):
         body = http_resp.read()
         parsed = ocsp.load_der_ocsp_response(body)
         assert parsed.certificate_status == ocsp.OCSPCertStatus.GOOD
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_real_http_round_trip_get_nginx_style(env):
+    """This is the format nginx's OCSP client actually sends (RFC 6960
+    Appendix A.1: GET /<responder path>/<base64url of the DER request>) —
+    caught in production because the responder only had do_POST, causing
+    nginx to log "OCSP responder sent invalid Content-Type" (a 501 HTML
+    error page from http.server's default do_GET-missing handling)."""
+    cfg, result, req, req_der = env
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ocsp_responder.OCSPHandler)
+    server.mtls_config = cfg
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    time.sleep(0.1)
+    try:
+        b64 = base64.b64encode(req_der).decode("ascii")
+        path = "/ocsp/" + quote(b64, safe="")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", path)
+        http_resp = conn.getresponse()
+        assert http_resp.status == 200
+        assert http_resp.getheader("Content-Type") == "application/ocsp-response"
+        body = http_resp.read()
+        parsed = ocsp.load_der_ocsp_response(body)
+        assert parsed.certificate_status == ocsp.OCSPCertStatus.GOOD
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_get_with_garbage_base64_returns_malformed_ocsp_response_not_html(env):
+    cfg, result, req, req_der = env
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ocsp_responder.OCSPHandler)
+    server.mtls_config = cfg
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    time.sleep(0.1)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/ocsp/not-valid-base64!!!")
+        http_resp = conn.getresponse()
+        assert http_resp.getheader("Content-Type") == "application/ocsp-response"
+        parsed = ocsp.load_der_ocsp_response(http_resp.read())
+        assert parsed.response_status == ocsp.OCSPResponseStatus.MALFORMED_REQUEST
     finally:
         server.shutdown()
         server.server_close()

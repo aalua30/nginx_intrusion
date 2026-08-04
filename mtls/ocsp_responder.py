@@ -13,10 +13,13 @@ opt-out that reopens a revocation-latency window — see mtls/README.md.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import datetime
 import logging
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote_to_bytes
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -109,20 +112,44 @@ def build_ocsp_response(ocsp_req: ocsp.OCSPRequest, config: Config) -> bytes:
 
 
 class OCSPHandler(BaseHTTPRequestHandler):
+    """Handles both OCSP transport forms from RFC 6960 Appendix A:
+
+    * GET  /ocsp/<base64url of the DER request>  — what nginx's OCSP client
+      actually sends for ``ssl_ocsp``/``ssl_ocsp_responder`` (confirmed by a
+      real deployment: POST-only handling produced a 501 "text/html" error,
+      which nginx logged as "OCSP responder sent invalid Content-Type").
+    * POST /ocsp  with the DER request as the raw body — also supported,
+      since some OCSP clients prefer it (and it doesn't need URL-encoding).
+    """
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib-mandated name
+        prefix = "/ocsp/"
+        if not self.path.startswith(prefix):
+            self.send_error(404)
+            return
+        encoded = self.path[len(prefix):]
+        try:
+            der_request = base64.b64decode(unquote_to_bytes(encoded))
+        except (binascii.Error, ValueError):
+            log.warning("malformed GET OCSP request path from %s", self.client_address)
+            self._respond_malformed()
+            return
+        self._handle_request(der_request)
+
     def do_POST(self) -> None:  # noqa: N802 - stdlib-mandated name
         if self.path != "/ocsp":
             self.send_error(404)
             return
         length = int(self.headers.get("Content-Length", 0))
         der_request = self.rfile.read(length)
+        self._handle_request(der_request)
+
+    def _handle_request(self, der_request: bytes) -> None:
         try:
             ocsp_req = ocsp.load_der_ocsp_request(der_request)
         except Exception:
             log.warning("malformed OCSP request from %s", self.client_address)
-            response = ocsp.OCSPResponseBuilder.build_unsuccessful(
-                ocsp.OCSPResponseStatus.MALFORMED_REQUEST
-            )
-            self._respond(response.public_bytes(Encoding.DER))
+            self._respond_malformed()
             return
 
         try:
@@ -132,6 +159,12 @@ class OCSPHandler(BaseHTTPRequestHandler):
             self.send_error(500)
             return
         self._respond(body)
+
+    def _respond_malformed(self) -> None:
+        response = ocsp.OCSPResponseBuilder.build_unsuccessful(
+            ocsp.OCSPResponseStatus.MALFORMED_REQUEST
+        )
+        self._respond(response.public_bytes(Encoding.DER))
 
     def _respond(self, body: bytes) -> None:
         self.send_response(200)

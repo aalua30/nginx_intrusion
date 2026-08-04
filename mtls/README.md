@@ -111,6 +111,8 @@ location /admin/ {
 Uncomment/adapt these directly into the `location` blocks of the `server`
 that includes `nginx/mtls.conf`; the snippet itself only sets up the shared
 handshake-level pieces (CA trust + OCSP), not the per-location decisions.
+See also the top-level [`../README.md`](../README.md#mtls-client-certificate-2fa)
+summary of this subsystem.
 
 ## Managing certificates
 
