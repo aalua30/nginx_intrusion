@@ -90,3 +90,11 @@ Override via environment variables (see `nids/config.py`):
 
 The behavioral sequence detector + country enrichment are **observe-only**: they
 are recorded and shown in `python nids.py report`, but never add a `deny` rule.
+
+## Out of scope (here)
+
+Client-certificate authentication (mTLS) is a separate, additive subsystem —
+not part of NIDS/`blocklist.conf` at all. It generates its own `nginx/mtls.conf`
+snippet (`ssl_client_certificate`/`ssl_verify_client`/OCSP), which `include`s
+alongside `blocklist.conf` in the same `server` block without conflict. See
+[`../mtls/README.md`](../mtls/README.md).
