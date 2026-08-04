@@ -73,6 +73,36 @@ def test_build_ocsp_response_is_good_for_a_valid_certificate(env):
     assert resp.certificate_status == ocsp.OCSPCertStatus.GOOD
 
 
+def test_response_signature_chains_to_the_trusted_root(env):
+    """Parsing a response (certificate_status) is not the same as a relying
+    party actually TRUSTING it. We sign with a delegated OCSP-signer cert,
+    not the root key directly, so the signer's cert must be embedded in the
+    response for a verifier to chain it to the root — omitting this parses
+    fine but fails real verification with OpenSSL's
+    "OCSP_basic_verify ... signer certificate not found" (caught in
+    production; this test replicates the exact verification steps
+    OCSP_basic_verify performs, so a regression here fails loudly)."""
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    cfg, result, req, req_der = env
+    _, root_cert = ca.load_root_ca(cfg)
+    resp = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req, cfg))
+
+    assert len(resp.certificates) == 1, "responder's signing cert must be embedded in the response"
+    signer_cert = resp.certificates[0]
+
+    # The embedded signer cert must itself chain to our trusted root...
+    root_cert.public_key().verify(
+        signer_cert.signature, signer_cert.tbs_certificate_bytes,
+        padding.PKCS1v15(), signer_cert.signature_hash_algorithm,
+    )
+    # ...and the response signature must verify against that signer cert.
+    signer_cert.public_key().verify(
+        resp.signature, resp.tbs_response_bytes,
+        padding.PKCS1v15(), resp.signature_hash_algorithm,
+    )
+
+
 def test_revoke_flips_the_same_request_to_revoked_with_no_restart(env):
     cfg, result, req, req_der = env
     resp1 = ocsp.load_der_ocsp_response(ocsp_responder.build_ocsp_response(req, cfg))

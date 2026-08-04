@@ -106,6 +106,13 @@ def build_ocsp_response(ocsp_req: ocsp.OCSPRequest, config: Config) -> bytes:
             revocation_time=revocation_time, revocation_reason=revocation_reason,
         )
         .responder_id(ocsp.OCSPResponderEncoding.HASH, ocsp_cert)
+        # We sign with a DELEGATED OCSP-signer cert, not the root CA key
+        # directly (see mtls/ca.py). A relying party only trusts the root,
+        # so it can't verify our signature unless the signer's own cert is
+        # embedded in the response for it to chain-verify against the root
+        # (OpenSSL: "OCSP_basic_verify ... signer certificate not found"
+        # without this — caught in production).
+        .certificates([ocsp_cert])
     )
     response = builder.sign(ocsp_key, hashes.SHA256())
     return response.public_bytes(Encoding.DER)
