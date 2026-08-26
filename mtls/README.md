@@ -258,6 +258,36 @@ The two compose without conflict: `blocklist.conf` and `mtls.conf` are separate
 [`../nginx/README.md`](../nginx/README.md)), and a blocked address is refused
 regardless of whether it presents a valid client certificate.
 
+## Tests
+
+```sh
+python -m pytest tests/test_mtls_*.py -q          # 32 tests
+```
+
+**19 of the 32 need a reachable local MariaDB and skip without one** — all of
+`test_mtls_db.py` (4), `test_mtls_certmanager.py` (6) and
+`test_mtls_ocsp_responder.py` (9). Run with `-rs` to see them listed as
+`local MariaDB not reachable`. They skip rather than fail so a checkout stays
+green on a machine with no database, but **a green run on such a machine has
+not tested revocation at all** — check the skip count before trusting it.
+
+They are not mocked on purpose. The point of this subsystem is that it is
+genuinely MySQL-backed, so a fake connection would hide exactly the schema,
+type and constraint bugs worth catching. One did: `serial_number` was
+`VARCHAR(40)` while `x509.random_serial_number()` produces up to 49 digits, and
+MariaDB in non-strict mode truncated silently — `revoke` then reported success
+against a row that could never be found again.
+
+| Suite | What it pins |
+|---|---|
+| `test_mtls_ca.py` | The OCSP-signer cert carries the `OCSP_SIGNING` EKU and `OCSPNoCheck`; issued client certs chain to the root. |
+| `test_mtls_db.py` | Schema is idempotent; insert/get/list/revoke round-trip against real MariaDB. |
+| `test_mtls_certmanager.py` | The `.p12` decrypts with the returned passphrase and chains to the root; `renew` adds a row without touching the first. |
+| `test_mtls_ocsp_responder.py` | **The property this whole design rests on:** revoking a certificate flips a running responder's answer GOOD → REVOKED with no restart and no cache. Also covers the GET transport nginx actually uses, the embedded signer certificate, and echoing the request's CertID hash algorithm — three separate production bugs, each with a regression test that would have caught it. |
+| `test_mtls_nginx_deploy.py` | Atomic snippet write and the `USE_SUDO`-prefixed validate/reload command lists. |
+
+See the root [`../README.md`](../README.md#tests) for the full suite.
+
 ## Out of scope
 
 CSR-based issuance; a secure-download portal for delivering `.p12`s;
