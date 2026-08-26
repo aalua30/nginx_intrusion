@@ -165,6 +165,30 @@ site legitimately serves; learned from its own 2xx traffic when unset) and the
 `NIDS_DBSCAN_*` knobs — are documented in the root
 [`../README.md`](../README.md#scan-detection).
 
+## Tests
+
+Everything on this page is covered by 75 tests that need neither nginx nor
+root:
+
+```sh
+python -m pytest tests/test_blocker.py tests/test_netblock.py \
+    tests/test_cidr_blocking.py tests/test_cli_block.py \
+    tests/test_enforcement_health.py tests/test_report_enforcement.py -q
+```
+
+| Suite | What it pins |
+|---|---|
+| `test_blocker.py` | Atomic writes (no leftover `.tmp`), valid `deny` syntax, and the `USE_SUDO` prefix — asserting the exact command list passed to `subprocess.run`, so a sudo regression shows up here rather than on a live host. |
+| `test_netblock.py` | The four guards, exhaustively: private/loopback/link-local space, allowlist containment *and* overlap, the prefix floor, `0.0.0.0/0`. |
+| `test_cidr_blocking.py` | Subnet escalation, superseding member rules, and the guards refusing to escalate an internal range. |
+| `test_cli_block.py` | `block --cidr` writes the rule and exits non-zero on a refusal. |
+| `test_enforcement_health.py` | Every reload outcome is recorded — including the no-op taken when nginx is absent, since "could not enforce" is exactly the state that needs to be visible. |
+| `test_report_enforcement.py` | A failing reload shows up as `NOT ENFORCED` in `report`. |
+
+The reload path is exercised by substituting `subprocess.run`, so these run
+identically on a dev box with no nginx installed. See the root
+[`../README.md`](../README.md#tests) for the full suite.
+
 ## Out of scope (here)
 
 Client-certificate authentication (mTLS) is a separate, additive subsystem —
