@@ -1,9 +1,11 @@
 # nginx enforcement
 
 `blocklist.conf` is generated and maintained by the NIDS (`nids/blocker.py`). It
-contains one `deny <ip>;` line per active block, in nginx `http`/`server`-context
-syntax. Do **not** edit it by hand — it is rewritten atomically on every block,
-unblock, and expiry sweep.
+contains one `deny <target>;` line per active block, in nginx
+`http`/`server`-context syntax, where the target is either a single address
+(`deny 68.155.146.130;`) or a whole range (`deny 68.155.0.0/16;`). Do **not**
+edit it by hand — it is rewritten atomically on every block, unblock, and
+expiry sweep.
 
 ## Activate on a real nginx server
 
@@ -70,6 +72,38 @@ This keeps the passwordless grant as narrow as possible: only these two exact
 command lines run without a password, with absolute paths so a `PATH` trick
 can't substitute a different binary.
 
+### Manual blocks under the same grant
+
+`python nids.py block --cidr <range>` and `python nids.py unblock --ip <target>`
+rewrite `blocklist.conf` and reload nginx through exactly the same code path as
+an automatic block (`Blocker.write_file` + `Blocker.reload`). **No extra sudoers
+entries are needed** — the two commands scoped above already cover them.
+
+Run them **as the NIDS user**, not as root or as yourself:
+
+```sh
+sudo -u oper python nids.py block --cidr 68.155.0.0/16 --reason "php scan 2026-08-16"
+```
+
+Running as a different user is the trap here. Both commands write
+`data/nids.db` and `blocklist.conf`, and anything they create is owned by the
+user that ran them. A single `sudo python nids.py block ...` can therefore leave
+root-owned files that the `oper` service can no longer write — after which
+blocking fails with a permission error that says nothing about sudo. If that
+happens, `sudo chown -R oper: data/ nginx/blocklist.conf` puts it back.
+
+Confirm the rule actually reached nginx afterwards:
+
+```sh
+sudo -u oper python nids.py report   # see the [enforcement] section
+grep deny /path/to/nginx_intrusion/nginx/blocklist.conf
+```
+
+A rule in the file is **not** a rule in force. If `[enforcement]` reports
+`NOT ENFORCED`, the deny lines were written but nginx never applied them —
+which is usually this sudoers configuration being wrong, and is worth fixing
+before trusting any block.
+
 ## Configuration
 
 Override via environment variables (see `nids/config.py`):
@@ -83,6 +117,11 @@ Override via environment variables (see `nids/config.py`):
 | `USE_SUDO`          | `false`          | Prefix the validate/reload command with `sudo` (see `.env`) |
 | `NIDS_ALLOWLIST`    | `127.0.0.1,::1`  | Comma-separated IPs and/or CIDR networks (e.g. `10.10.0.0/16`) that are never blocked |
 | `NIDS_BLOCK_TTL`    | `0`              | Block lifetime in seconds (0 = permanent) |
+| `NIDS_CIDR_ESCALATION` | `true`        | Escalate to a subnet block once enough hosts in one range are blocked |
+| `NIDS_CIDR_MIN_IPS` | `2`              | Distinct blocked hosts in a subnet before escalating |
+| `NIDS_BLOCK_CIDR_PREFIX` | `24`        | Subnet size to escalate to (`16` covers a whole ISP allocation) |
+| `NIDS_BLOCK_CIDR_PREFIX6` | `64`       | Same, for IPv6 |
+| `NIDS_CIDR_MIN_PREFIX` | `16`          | Hard floor on block width — anything wider is refused outright |
 | `NIDS_GEOIP_DB`     | `data/GeoLite2-City.mmdb` | MaxMind DB for IP geolocation — Country or City edition (missing → country `UNKNOWN`) |
 | `NIDS_SESSION_GAP`  | `1800`           | Idle seconds that split a per-IP behavioral session |
 | `NIDS_HOME_COUNTRY` | `MX`             | Public IPs from other countries count as "foreign" |
