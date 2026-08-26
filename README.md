@@ -112,6 +112,18 @@ blanket: the generated snippet sets `ssl_verify_client optional` and each
 `location` block opts in individually (optionally restricted to a specific
 certificate identity too). See [`mtls/README.md`](mtls/README.md).
 
+It reads its `MTLS_*` settings from the **same** `.env` as NIDS, so there is
+one configuration file for both subsystems;
+[`.env.example`](.env.example) lists them alongside the `NIDS_*` ones. The
+only real credential among them is `MTLS_DB_PASSWORD` for the MySQL store —
+put it in `.env` (gitignored), never in the committed example, or supply it
+from the environment instead via the responder's systemd
+[`EnvironmentFile=`](mtls/README.md#running-the-ocsp-responder-as-a-systemd-service).
+
+`USE_SUDO` is deliberately shared rather than duplicated per subsystem: it is
+one operator-facing "does this box need sudo for nginx" toggle, and both
+`nids/blocker.py` and `mtls/nginx_deploy.py` honour it.
+
 ## Tests
 
 ```sh
