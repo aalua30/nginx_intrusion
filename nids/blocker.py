@@ -121,12 +121,20 @@ class Blocker:
 
         When the nginx binary is not found, the intended command is logged and
         the method returns False (safe no-op on this dev PC).
+
+        **Every** outcome is recorded via ``store.record_reload`` so that a
+        persistently failing reload is visible in ``report`` rather than only
+        in a log line. Writing the blocklist file always succeeds; it is this
+        step that decides whether those deny rules are actually in force, and a
+        silent failure here means NIDS believes IPs are blocked while nginx
+        keeps serving them.
         """
         if shutil.which(self.config.nginx_bin) is None:
             log.info(
                 "nginx not found; would run: %s (after %s)",
                 self.config.reload_cmd, self.config.validate_cmd,
             )
+            self._record(False, f"nginx binary {self.config.nginx_bin!r} not found")
             return False
         sudo = ["sudo"] if self.config.use_sudo else []
         try:
@@ -135,14 +143,29 @@ class Blocker:
             )
             if validate.returncode != 0:
                 log.error("nginx config test failed; not reloading: %s", validate.stderr)
+                self._record(False, f"config test failed: {validate.stderr}")
                 return False
             reload = subprocess.run(
                 sudo + self.config.reload_cmd.split(), capture_output=True, text=True
             )
             if reload.returncode != 0:
                 log.error("nginx reload failed: %s", reload.stderr)
+                self._record(False, f"reload failed: {reload.stderr}")
                 return False
+            self._record(True, "")
             return True
         except OSError as exc:  # pragma: no cover - defensive
             log.error("nginx reload error: %s", exc)
+            self._record(False, f"reload error: {exc}")
             return False
+
+    def _record(self, ok: bool, detail: str) -> None:
+        """Persist a reload outcome, tolerating a store that cannot record it.
+
+        Never let bookkeeping turn a reload result into an exception: the
+        caller's blocking decision has already been made.
+        """
+        try:
+            self.store.record_reload(ok=ok, detail=detail)
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warning("could not record reload outcome: %s", exc)

@@ -15,6 +15,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Sequence
 
+from . import signatures as sig
 from .geoip import PRIVATE, UNKNOWN, GeoIP
 from .parser import LogEntry
 
@@ -191,3 +192,72 @@ def session_features(
     feats["_pages"] = pages  # type: ignore[assignment]
     feats["_country"] = country  # type: ignore[assignment]
     return feats
+
+
+# --- Recon vectors (per-IP scanning shape) ---------------------------------
+#
+# Separate from `session_features` above, which serves the observe-only
+# behavioral model. These describe *scanning* shape specifically and feed the
+# IP-level DBSCAN detector, which does affect verdicts (as a corroborating
+# signal). Keeping the two vectors apart means tuning one cannot silently move
+# the other.
+RECON_FEATURE_NAMES: list[str] = [
+    "n_requests",
+    "n_distinct_paths",
+    "n_distinct_4xx_paths",
+    "n_distinct_exts",
+    "unique_path_ratio",
+    "frac_4xx",
+    "frac_empty_ua",
+    "frac_no_referer",
+    "frac_php_probe",
+    "frac_foreign_looking",
+    "span_seconds",
+    "req_rate",
+    "mean_interarrival",
+    "std_interarrival",
+]
+
+
+def recon_features(session: Sequence[LogEntry]) -> dict[str, float]:
+    """Summarise one per-IP session as the numeric vector DBSCAN clusters on.
+
+    Every value is a plain ``float`` so the frame feeds ``StandardScaler``
+    directly. An empty session yields an all-zero vector rather than raising,
+    and single-request sessions (zero duration) never divide by zero.
+    """
+    if not session:
+        return {name: 0.0 for name in RECON_FEATURE_NAMES}
+
+    n = len(session)
+    times = sorted(e.ts.timestamp() for e in session)
+    span = times[-1] - times[0]
+    gaps = [b - a for a, b in zip(times, times[1:])]
+
+    paths = [e.path for e in session]
+    failed = [e for e in session if 400 <= e.status < 500]
+    exts = {sig.path_extension(e.path) for e in session}
+    exts.discard("")
+
+    return {
+        "n_requests": float(n),
+        "n_distinct_paths": float(len(set(paths))),
+        "n_distinct_4xx_paths": float(len({e.path for e in failed})),
+        "n_distinct_exts": float(len(exts)),
+        "unique_path_ratio": len(set(paths)) / n,
+        "frac_4xx": len(failed) / n,
+        "frac_empty_ua": sum(sig.is_empty_ua(e.user_agent) for e in session) / n,
+        "frac_no_referer": sum(not sig.has_referer(e.referer) for e in session) / n,
+        "frac_php_probe": sum(sig.is_php_probe(e.path) for e in session) / n,
+        # Deployment-independent stand-in for is_foreign_ext: a session whose
+        # requests carry many *different* extensions is fingerprinting the
+        # stack. Used here instead of the learned set so the recon vector does
+        # not change meaning when the site's extension set is relearned.
+        "frac_foreign_looking": len(exts) / n,
+        "span_seconds": float(span),
+        # Requests per minute; a zero-duration session is reported as its own
+        # request count rather than infinity.
+        "req_rate": (n / (span / 60.0)) if span > 0 else float(n),
+        "mean_interarrival": (sum(gaps) / len(gaps)) if gaps else 0.0,
+        "std_interarrival": statistics.pstdev(gaps) if len(gaps) > 1 else 0.0,
+    }

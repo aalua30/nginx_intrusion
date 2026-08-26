@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -24,11 +25,46 @@ from sklearn.ensemble import IsolationForest, RandomForestClassifier
 from sklearn.metrics import precision_recall_fscore_support
 from sklearn.model_selection import train_test_split
 
+from . import signatures as sig
 from .config import CONFIG, Config
+from .dbscan import DBScanDetector, fit_dbscan
 from .features import FEATURE_NAMES, build_features
 from .labeler import auto_label
 from .parser import LogEntry
+from .sessions import RECON_FEATURE_NAMES, recon_features, sessionize
 from .store import Store
+
+
+def learn_site_extensions(
+    entries: Sequence[LogEntry], config: Config | None = None
+) -> tuple[str, ...]:
+    """Learn which file extensions this deployment legitimately serves.
+
+    Counts only **2xx** responses. Anything else would be self-defeating: in
+    real production data nginx answered every PHP probe with a 301 redirect
+    (http->https) before the 404, so learning from ``status < 400`` would have
+    admitted ``php`` to the site's own extension set -- disabling the very
+    feature meant to catch the scan.
+
+    An extension needs ``site_ext_min_count`` successful requests to count, so
+    a single stray 200 cannot admit one. An explicit ``config.site_extensions``
+    overrides learning entirely, so a poisoned training log cannot teach the
+    system that a foreign technology is normal.
+    """
+    config = config or CONFIG
+    if config.site_extensions:
+        return tuple(config.site_extensions)
+
+    counts: Counter = Counter()
+    for e in entries:
+        if not 200 <= e.status < 300:
+            continue
+        ext = sig.path_extension(e.path)
+        if ext:
+            counts[ext] += 1
+    return tuple(
+        sorted(x for x, c in counts.items() if c >= config.site_ext_min_count)
+    )
 
 
 @dataclass
@@ -36,6 +72,12 @@ class Models:
     rf: RandomForestClassifier
     iso: IsolationForest
     feature_names: list[str]
+    # Added after the initial release. Accessed via `getattr(..., None)` at the
+    # call sites so a bundle pickled before they existed still loads and runs
+    # (degraded: the DBSCAN signal simply never fires until a retrain).
+    dbscan_request: DBScanDetector | None = None
+    dbscan_ip: DBScanDetector | None = None
+    site_extensions: tuple[str, ...] = ()
 
     def rf_scores(self, X: pd.DataFrame) -> np.ndarray:
         """Attack probability in [0, 1] per row."""
@@ -66,10 +108,17 @@ def train_models(
 ) -> tuple[Models, dict]:
     """Fit the RF + Isolation Forest on the given entries; return metrics."""
     config = config or CONFIG
-    X = build_features(entries)
+    # Learn the site's own extension set BEFORE building features: is_foreign_ext
+    # is computed against it, so the order matters.
+    site_extensions = learn_site_extensions(entries, config)
+    X = build_features(entries, site_extensions=site_extensions)
     y = auto_label(X)
 
-    metrics: dict = {"n_samples": int(len(X)), "n_attacks": int(y.sum())}
+    metrics: dict = {
+        "n_samples": int(len(X)),
+        "n_attacks": int(y.sum()),
+        "site_extensions": list(site_extensions),
+    }
 
     rf = RandomForestClassifier(
         n_estimators=200, max_depth=None, class_weight="balanced",
@@ -105,7 +154,34 @@ def train_models(
     iso.fit(X)
     metrics["iso"] = {"contamination": config.iso_contamination}
 
-    models = Models(rf=rf, iso=iso, feature_names=FEATURE_NAMES)
+    # Two DBSCAN views. The per-request one sees request shape; the per-IP one
+    # sees session shape, which is the only level at which a path-walking scan
+    # is visible at all. Both go inert on degenerate data rather than raising.
+    dbscan_request = fit_dbscan(X, FEATURE_NAMES, config)
+    sessions = sessionize(entries, config.session_gap_seconds)
+    recon_X = pd.DataFrame(
+        [recon_features(s) for s in sessions], columns=RECON_FEATURE_NAMES
+    )
+    dbscan_ip = fit_dbscan(recon_X, RECON_FEATURE_NAMES, config)
+    metrics["dbscan"] = {
+        "request": {
+            "enabled": dbscan_request.enabled,
+            "eps": round(dbscan_request.eps, 4),
+            "core_samples": int(len(dbscan_request.core_samples)),
+        },
+        "ip": {
+            "enabled": dbscan_ip.enabled,
+            "eps": round(dbscan_ip.eps, 4),
+            "core_samples": int(len(dbscan_ip.core_samples)),
+            "n_sessions": int(len(sessions)),
+        },
+    }
+
+    models = Models(
+        rf=rf, iso=iso, feature_names=FEATURE_NAMES,
+        dbscan_request=dbscan_request, dbscan_ip=dbscan_ip,
+        site_extensions=site_extensions,
+    )
 
     if store is not None:
         path = str(config.model_dir / "models.joblib")
@@ -113,6 +189,19 @@ def train_models(
         store.register_model("bundle", path, metrics, FEATURE_NAMES)
 
     return models, metrics
+
+
+def missing_features(models: Models | None) -> list[str]:
+    """Feature columns this bundle was NOT trained on.
+
+    A bundle predating a feature keeps working -- ``rf_scores`` selects only the
+    columns it knows -- but it silently ignores the new signals. Callers use
+    this to tell the operator to retrain instead of quietly under-detecting.
+    """
+    known = set(getattr(models, "feature_names", None) or [])
+    if not known:
+        return []
+    return [name for name in FEATURE_NAMES if name not in known]
 
 
 def load_models(store: Store, config: Config | None = None) -> Models | None:

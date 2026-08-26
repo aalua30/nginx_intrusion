@@ -15,6 +15,7 @@ receives its features in the order it was trained on.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Sequence
 
 import numpy as np
@@ -37,6 +38,9 @@ FEATURE_NAMES: list[str] = [
     "has_rce",
     "sensitive_path",
     "is_scanner_ua",
+    "is_empty_ua",
+    "is_php_probe",
+    "is_foreign_ext",
     "is_static_asset",
     "has_referer",
     "ua_len",
@@ -54,10 +58,14 @@ FEATURE_NAMES: list[str] = [
     "frac_4xx_window",
     "frac_5xx_window",
     "mean_interarrival",
+    # per-IP recon window (long horizon)
+    "reqs_in_recon",
+    "distinct_4xx_paths_recon",
+    "distinct_ext_recon",
 ]
 
 
-def _per_request_row(e: LogEntry) -> dict[str, float]:
+def _per_request_row(e: LogEntry, site_extensions: Sequence[str]) -> dict[str, float]:
     text = f"{e.path}?{e.query}" if e.query else e.path
     hits = sig.signature_hits(text)
     method = e.method.upper()
@@ -72,6 +80,9 @@ def _per_request_row(e: LogEntry) -> dict[str, float]:
         "has_rce": hits["rce"],
         "sensitive_path": int(sig.is_sensitive_path(e.path)),
         "is_scanner_ua": int(sig.is_scanner_ua(e.user_agent)),
+        "is_empty_ua": int(sig.is_empty_ua(e.user_agent)),
+        "is_php_probe": int(sig.is_php_probe(e.path)),
+        "is_foreign_ext": int(sig.is_foreign_ext(e.path, site_extensions)),
         "is_static_asset": int(sig.is_static_asset(e.path)),
         "has_referer": int(sig.has_referer(e.referer)),
         "ua_len": len(e.user_agent or ""),
@@ -135,8 +146,78 @@ def _window_features(df: pd.DataFrame, window_seconds: int) -> pd.DataFrame:
     return out
 
 
+def _recon_features(df: pd.DataFrame, window_seconds: int) -> pd.DataFrame:
+    """Add per-IP long-horizon (default 1h) scanning columns.
+
+    Unlike :func:`_window_features`, which rebuilds a ``set`` per row, this
+    maintains running ``Counter`` s and evicts as the window start advances.
+    That difference matters: at 10 seconds a per-row rebuild is cheap, but at
+    3600 seconds a busy IP's window holds thousands of requests and the
+    rebuild would make training quadratic in the log size.
+
+    ``distinct_4xx_paths_recon`` deliberately counts distinct *failed* paths
+    rather than a 4xx *fraction*. In the production scan every probe was
+    answered twice -- a 301 http->https redirect and then a 404 -- which pinned
+    the 4xx fraction at 0.494 against a 0.5 threshold. The count of distinct
+    failing paths is immune to that dilution.
+    """
+    n = len(df)
+    reqs = np.ones(n)
+    distinct_4xx = np.zeros(n)
+    distinct_ext = np.zeros(n)
+
+    epoch = df["_epoch"].to_numpy()
+    is4 = df["status_4xx"].to_numpy()
+    paths = df["_path"].tolist()
+    exts = df["_ext"].tolist()
+
+    for _, idx in df.groupby("_ip").groups.items():
+        rows = list(idx)  # time-sorted by the caller
+        start = 0
+        path_4xx: Counter = Counter()
+        ext_seen: Counter = Counter()
+        for pos, ri in enumerate(rows):
+            t = epoch[ri]
+            # Evict everything that fell out of the window before adding the
+            # current row, so the counters describe exactly rows[start:pos+1].
+            while epoch[rows[start]] < t - window_seconds:
+                old = rows[start]
+                if is4[old]:
+                    _decrement(path_4xx, paths[old])
+                if exts[old]:
+                    _decrement(ext_seen, exts[old])
+                start += 1
+            if is4[ri]:
+                path_4xx[paths[ri]] += 1
+            if exts[ri]:
+                ext_seen[exts[ri]] += 1
+
+            reqs[ri] = pos - start + 1
+            distinct_4xx[ri] = len(path_4xx)
+            distinct_ext[ri] = len(ext_seen)
+
+    out = df.copy()
+    out["reqs_in_recon"] = reqs
+    out["distinct_4xx_paths_recon"] = distinct_4xx
+    out["distinct_ext_recon"] = distinct_ext
+    return out
+
+
+def _decrement(counter: Counter, key: str) -> None:
+    """Drop one occurrence, removing the key entirely at zero so ``len()``
+    stays an accurate distinct-count."""
+    remaining = counter[key] - 1
+    if remaining > 0:
+        counter[key] = remaining
+    else:
+        del counter[key]
+
+
 def build_features(
-    entries: Sequence[LogEntry], window_seconds: int | None = None
+    entries: Sequence[LogEntry],
+    window_seconds: int | None = None,
+    site_extensions: Sequence[str] | None = None,
+    recon_window_seconds: int | None = None,
 ) -> pd.DataFrame:
     """Build the ordered feature matrix for a sequence of log entries.
 
@@ -144,19 +225,24 @@ def build_features(
     positionally to match ``entries``.
     """
     window_seconds = window_seconds or CONFIG.rate_window_seconds
+    recon_window_seconds = recon_window_seconds or CONFIG.recon_window_seconds
+    if site_extensions is None:
+        site_extensions = CONFIG.site_extensions
     if not entries:
         return pd.DataFrame(columns=FEATURE_NAMES)
 
-    rows = [_per_request_row(e) for e in entries]
+    rows = [_per_request_row(e, site_extensions) for e in entries]
     df = pd.DataFrame(rows)
     df["_ip"] = [e.ip for e in entries]
     df["_path"] = [e.path for e in entries]
+    df["_ext"] = [sig.path_extension(e.path) for e in entries]
     df["_epoch"] = [e.ts.timestamp() for e in entries]
 
     # Stable time sort so window pointers move forward; keep original order back.
     df["_orig"] = np.arange(len(df))
     df = df.sort_values("_epoch", kind="stable").reset_index(drop=True)
     df = _window_features(df, window_seconds)
+    df = _recon_features(df, recon_window_seconds)
     df = df.sort_values("_orig", kind="stable").reset_index(drop=True)
 
     return df[FEATURE_NAMES].astype(float)

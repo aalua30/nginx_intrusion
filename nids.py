@@ -20,7 +20,7 @@ from nids.blocker import Blocker
 from nids.config import CONFIG
 from nids.detector import Detector
 from nids.geoip import GeoIP
-from nids.models import RateDetector, load_models, train_models
+from nids.models import RateDetector, load_models, missing_features, train_models
 from nids.parser import parse_file
 from nids.pipeline import handle_batch
 from nids.report import build_report
@@ -55,6 +55,14 @@ def _build_detector(store: Store) -> Detector | None:
     if models is None:
         print("No trained model found — run `python nids.py train` first.", file=sys.stderr)
         return None
+    stale = missing_features(models)
+    if stale:
+        print(
+            f"WARNING: the trained model predates {len(stale)} feature(s) "
+            f"({', '.join(stale)}). It will run, but ignores them entirely — "
+            "re-run `python nids.py train` to detect with the full signal set.",
+            file=sys.stderr,
+        )
     behavior = load_behavior(store, CONFIG)  # optional; observe-only
     return Detector(models, store, CONFIG, RateDetector(CONFIG),
                     behavior=behavior, geoip=GeoIP(CONFIG))

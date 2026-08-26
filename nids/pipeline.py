@@ -45,7 +45,7 @@ def handle_result(
         action=("block" if result.verdict == 1 else "none"),
         behavior_score=result.behavior_score,
         behavior_reason=result.behavior_reason,
-        country=result.country,
+        country=result.country, dbscan_score=result.dbscan_score,
     )
 
     # Fingerprint only malicious requests — the collection exists to explain
@@ -81,7 +81,7 @@ def handle_batch(store: Store, blocker: Blocker, results: Sequence[DetectionResu
             verdict=r.verdict, reason=r.reason,
             action=("block" if r.verdict == 1 else "none"),
             behavior_score=r.behavior_score, behavior_reason=r.behavior_reason,
-            country=r.country, commit=False,
+            country=r.country, dbscan_score=r.dbscan_score, commit=False,
         )
         if r.verdict == 1:
             fp_ids.append(f"evt-{event_id}")

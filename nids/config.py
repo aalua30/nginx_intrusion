@@ -104,6 +104,39 @@ class Config:
     # (scanning/brute-force) rather than legitimate bursty page loading.
     rate_err_frac: float = field(default_factory=lambda: _env_float("RATE_ERR_FRAC", 0.5))
 
+    # --- Recon detection (long-horizon scanning) -----------------------------
+    # The rate window above is 10s, which cannot express "this IP asked for 119
+    # distinct paths that all 404'd". The recon window is the long horizon where
+    # path-walking scans become unmistakable.
+    recon_window_seconds: int = field(default_factory=lambda: _env_int("RECON_WINDOW", 3600))
+    # Distinct 4xx paths within the recon window above which an IP is scanning.
+    recon_min_paths: int = field(default_factory=lambda: _env_int("RECON_MIN_PATHS", 30))
+
+    # Extensions this site legitimately serves; anything else is a
+    # technology-fingerprinting probe (see signatures.is_foreign_ext). EMPTY BY
+    # DEFAULT, which means "learn them from the site's own 2xx traffic at train
+    # time" (models.learn_site_extensions). A hardcoded default would flag every
+    # request on a site that genuinely serves those extensions. Set this
+    # explicitly to override the learned set.
+    site_extensions: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            e.strip().lower() for e in _env("SITE_EXTENSIONS", "").split(",") if e.strip()
+        )
+    )
+    # An extension needs this many successful (2xx) requests to be considered
+    # part of the site rather than a one-off.
+    site_ext_min_count: int = field(default_factory=lambda: _env_int("SITE_EXT_MIN_COUNT", 5))
+
+    # --- DBSCAN density detector --------------------------------------------
+    # eps = 0 means auto-tune from the training data via the k-distance
+    # heuristic (the `dbscan_eps_percentile`-th percentile of each point's
+    # distance to its `dbscan_min_samples`-th neighbour).
+    dbscan_eps: float = field(default_factory=lambda: _env_float("DBSCAN_EPS", 0.0))
+    dbscan_min_samples: int = field(default_factory=lambda: _env_int("DBSCAN_MIN_SAMPLES", 5))
+    dbscan_eps_percentile: float = field(
+        default_factory=lambda: _env_float("DBSCAN_EPS_PERCENTILE", 95.0)
+    )
+
     # --- Behavioral sequence detector + GeoIP (observe-only) -----------------
     # Local MaxMind database (Country or City edition — both work; City is a
     # superset). Missing file/library => country "UNKNOWN".

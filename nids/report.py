@@ -78,5 +78,25 @@ def build_report(store: Store, config: Config | None = None) -> str:
     for c in countries:
         out.append(f"  {c['country']:<10} total={c['total']:<6} blocked={c['blocked'] or 0}")
 
+    # --- Enforcement health ---
+    #
+    # Writing blocklist.conf always succeeds; the deny rules only take effect
+    # once nginx reloads. When that reload keeps failing, NIDS believes IPs are
+    # blocked while nginx happily keeps serving them -- a state that went
+    # unnoticed for two weeks in production. Surface it here.
+    out.append("\n[enforcement]")
+    last = store.last_reload()
+    if last is None:
+        out.append("  nginx has never been reloaded by NIDS "
+                   "(no blocks applied yet, or reload was never attempted)")
+    elif last["ok"]:
+        out.append(f"  OK - last successful reload {last['ts']}")
+    else:
+        failures = store.failed_reloads_since_success()
+        out.append(f"  NOT ENFORCED - last reload FAILED at {last['ts']} "
+                   f"({failures} failed since the last success)")
+        out.append(f"    {last['detail']}")
+        out.append("    Blocklist rules are written but nginx has not applied them.")
+
     out.append("")
     return "\n".join(out)

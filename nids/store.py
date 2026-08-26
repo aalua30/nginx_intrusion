@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 from .config import CONFIG, Config
@@ -49,7 +50,8 @@ CREATE TABLE IF NOT EXISTS detections (
     action          TEXT,
     behavior_score  REAL,
     behavior_reason TEXT,
-    country         TEXT
+    country         TEXT,
+    dbscan_score    REAL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_detections_ip ON detections(ip);
 
@@ -129,9 +131,23 @@ class Store:
             ("behavior_score", "REAL"),
             ("behavior_reason", "TEXT"),
             ("country", "TEXT"),
+            ("dbscan_score", "REAL DEFAULT 0"),
         ):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE detections ADD COLUMN {col} {decl}")
+
+        # Enforcement health. A written blocklist is not an enforced one: the
+        # deny rules only take effect once nginx reloads, and that reload can
+        # fail (bad sudoers, failed `nginx -t`) leaving the system looking
+        # healthy while nothing is actually blocked.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS reload_log (
+                   id     INTEGER PRIMARY KEY AUTOINCREMENT,
+                   ts     TEXT NOT NULL,
+                   ok     INTEGER NOT NULL,
+                   detail TEXT
+               )"""
+        )
 
     # ------------------------------------------------------------------ events
     def add_event(self, e: LogEntry, commit: bool = True) -> int:
@@ -156,15 +172,15 @@ class Store:
         self, event_id: Optional[int], ip: str, ts_iso: str, rf_score: float,
         iso_score: float, rate_score: float, verdict: int, reason: str, action: str,
         behavior_score: float | None = None, behavior_reason: str | None = None,
-        country: str | None = None, commit: bool = True,
+        country: str | None = None, dbscan_score: float = 0.0, commit: bool = True,
     ) -> int:
         cur = self.conn.execute(
             """INSERT INTO detections
                (event_id, ip, ts, rf_score, iso_score, rate_score, verdict, reason,
-                action, behavior_score, behavior_reason, country)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                action, behavior_score, behavior_reason, country, dbscan_score)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (event_id, ip, ts_iso, rf_score, iso_score, rate_score, verdict, reason,
-             action, behavior_score, behavior_reason, country),
+             action, behavior_score, behavior_reason, country, dbscan_score),
         )
         if commit:
             self.conn.commit()
@@ -182,6 +198,42 @@ class Store:
                ORDER BY detections DESC LIMIT ?""",
             (limit,),
         ))
+
+    # -------------------------------------------------------- enforcement health
+    def record_reload(self, ok: bool, detail: str = "", commit: bool = True) -> None:
+        """Record the outcome of an nginx reload attempt.
+
+        Called for *every* attempt, including the no-op taken when the nginx
+        binary is absent -- "we could not enforce" is exactly the state that
+        needs to be visible.
+        """
+        self.conn.execute(
+            "INSERT INTO reload_log (ts, ok, detail) VALUES (?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), int(bool(ok)), (detail or "").strip()),
+        )
+        if commit:
+            self.conn.commit()
+
+    def last_reload(self) -> Optional[sqlite3.Row]:
+        row = self.conn.execute(
+            "SELECT * FROM reload_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return row
+
+    def failed_reloads_since_success(self) -> int:
+        """How many reloads have failed since the last successful one.
+
+        A nonzero count means the blocklist file and the running nginx have
+        drifted apart: NIDS believes those IPs are blocked, nginx does not.
+        """
+        last_ok = self.conn.execute(
+            "SELECT id FROM reload_log WHERE ok=1 ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        floor = last_ok["id"] if last_ok else 0
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM reload_log WHERE ok=0 AND id > ?", (floor,)
+        ).fetchone()
+        return int(row["n"])
 
     def detections_by_country(self) -> list[sqlite3.Row]:
         return list(self.conn.execute(

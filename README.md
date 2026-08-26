@@ -1,13 +1,21 @@
 # nginx Intrusion Detection System (NIDS)
 
 Learns from nginx/Apache **combined-format** access logs and automatically blocks
-attackers by writing nginx `deny` rules. Three detectors run together:
+attackers by writing nginx `deny` rules. Four detectors run together:
 
 1. **Random Forest** — supervised classifier trained on auto-labeled requests.
 2. **Isolation Forest** — unsupervised outlier detection for novel patterns.
 3. **Per-IP time-series rate detector** — flags scanning / volumetric bursts.
+4. **DBSCAN** — density clustering over both per-request features and per-IP
+   session shape; a point with no dense neighbourhood is an outlier.
 
-A source IP is blocked when **any** of those three detectors fires.
+A source IP is blocked when the **Random Forest or the rate detector** fires.
+The two unsupervised detectors (Isolation Forest, DBSCAN) **corroborate only** —
+they are recorded in the verdict's reason and reported, but never block alone.
+The Isolation Forest's `contamination` is a *quota*: it labels a fixed ~5% of
+traffic anomalous however clean that traffic is, so letting it decide produced
+a steady stream of false positives. DBSCAN has no such quota but is held to the
+same rule so a density artefact can never take an IP offline by itself.
 
 A fourth, **behavioral sequence detector**, profiles how each IP *navigates* —
 the pages it visits and the order (does it log in before hitting protected
@@ -118,6 +126,33 @@ All thresholds are environment-overridable (`NIDS_RF_THRESHOLD`,
 default 1800), `NIDS_HOME_COUNTRY` (default `MX`; public IPs from other
 countries count as "foreign"), `NIDS_BEHAVIOR_CONTAMINATION`. See
 `nids/config.py`.
+
+### Scan detection
+
+`NIDS_SITE_EXTENSIONS` — the file extensions this site legitimately serves,
+comma-separated (e.g. `aspx,axd,gif,jpg,png,pdf`). Anything else is treated as
+a technology-fingerprinting probe: a `.php` request against an ASP.NET-only
+site is an attack by construction. **Leave it empty (the default) to learn the
+set automatically** from the site's own successful (2xx) traffic at train time;
+the learned set is stored in the model bundle and printed by `train`. Only 2xx
+counts, deliberately — a redirect is not proof the site serves that file type.
+Set it explicitly to override the learned set, e.g. to hard-pin it so a
+poisoned training log cannot teach NIDS that `.php` is normal.
+`NIDS_SITE_EXT_MIN_COUNT` (default 5) is how many successful requests an
+extension needs before it counts as part of the site.
+
+`NIDS_RECON_WINDOW` (default 3600s) and `NIDS_RECON_MIN_PATHS` (default 30)
+govern long-horizon scan detection: an IP requesting this many *distinct
+failing* paths within the window is walking a path list. This is a much longer
+horizon than `NIDS_RATE_WINDOW` (10s), which by design cannot see a scan spread
+over minutes. It is counted in distinct failing paths rather than a 4xx
+*fraction* because redirect-then-404 pairs dilute that fraction to near the
+threshold.
+
+`NIDS_DBSCAN_EPS` (default 0 = auto-tune from the data via the k-distance
+heuristic), `NIDS_DBSCAN_MIN_SAMPLES` (5), `NIDS_DBSCAN_EPS_PERCENTILE` (95).
+DBSCAN is a **corroborating** signal only — like the Isolation Forest it can
+add to a verdict another detector reached, but never block on its own.
 
 Any of these can also be set in a `.env` file at the project root (loaded
 automatically via `python-dotenv`; real environment variables still win).

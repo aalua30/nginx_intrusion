@@ -1,4 +1,7 @@
-"""Tests for allowlist matching (exact IPs and CIDR network segments)."""
+"""Tests for allowlist matching (exact IPs and CIDR network segments) and for
+the recon/DBSCAN tunables."""
+
+import importlib
 
 from nids.config import Config
 
@@ -29,3 +32,40 @@ def test_bad_entry_does_not_break_matching():
     cfg = Config(allowlist=("not-an-ip", "10.10.0.0/16"))
     assert cfg.is_allowlisted("10.10.1.1")
     assert not cfg.is_allowlisted("8.8.8.8")
+
+
+# --- recon window / foreign-extension / DBSCAN tunables --------------------
+
+
+def test_recon_window_defaults_to_one_hour():
+    """The 10s rate window cannot express "119 distinct 404 paths from one IP";
+    the recon window is the long horizon where scanning is unmistakable."""
+    cfg = Config()
+    assert cfg.recon_window_seconds == 3600
+    assert cfg.recon_min_paths == 30
+
+
+def test_site_extensions_default_to_empty_meaning_learn_at_train_time():
+    """Empty is the signal to learn the set from the site's own 2xx traffic.
+    A hardcoded default would mass-false-positive on a genuine PHP site."""
+    assert Config().site_extensions == ()
+
+
+def test_site_extensions_parsed_from_env(monkeypatch):
+    monkeypatch.setenv("NIDS_SITE_EXTENSIONS", "aspx, AXD ,png,")
+    import nids.config as config_module
+
+    importlib.reload(config_module)
+    try:
+        assert config_module.Config().site_extensions == ("aspx", "axd", "png")
+    finally:
+        monkeypatch.delenv("NIDS_SITE_EXTENSIONS", raising=False)
+        importlib.reload(config_module)
+
+
+def test_dbscan_defaults_auto_tune_eps():
+    """eps=0 means "derive it from the data" via the k-distance heuristic."""
+    cfg = Config()
+    assert cfg.dbscan_eps == 0.0
+    assert cfg.dbscan_min_samples == 5
+    assert cfg.dbscan_eps_percentile == 95.0
