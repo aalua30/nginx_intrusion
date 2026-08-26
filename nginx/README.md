@@ -137,3 +137,16 @@ not part of NIDS/`blocklist.conf` at all. It generates its own `nginx/mtls.conf`
 snippet (`ssl_client_certificate`/`ssl_verify_client`/OCSP), which `include`s
 alongside `blocklist.conf` in the same `server` block without conflict. See
 [`../mtls/README.md`](../mtls/README.md).
+
+The two answer different questions — a `deny` rule blocks an *address or
+range* whatever certificate it holds, while revoking a certificate cuts off an
+*identity* wherever it connects from — so neither substitutes for the other.
+[Revoking a certificate vs blocking an address](../mtls/README.md#revoking-a-certificate-vs-blocking-an-address)
+covers which to reach for, and why an IP block is still worth applying to a
+location mTLS already protects.
+
+**Blocking does not drop traffic before the TLS handshake.** `deny` is an
+HTTP-level directive (`ngx_http_access_module`), and nginx must complete the
+handshake before it can read a request and evaluate one — so a blocked client
+still negotiates TLS and only then receives a 403. Refusing connections earlier
+is a firewall's job (`iptables`/`nftables`) and is out of scope here.
