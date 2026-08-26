@@ -63,6 +63,20 @@ def test_site_extensions_parsed_from_env(monkeypatch):
         importlib.reload(config_module)
 
 
+def test_cidr_escalation_defaults():
+    cfg = Config()
+    assert cfg.cidr_escalation is True
+    assert cfg.block_cidr_prefix == 24
+    assert cfg.block_cidr_prefix6 == 64
+    assert cfg.cidr_min_ips == 2
+
+
+def test_cidr_min_prefix_floor_guards_against_a_typo():
+    """A shorter prefix than this is refused outright, so a mistyped config can
+    never produce `deny 0.0.0.0/0`."""
+    assert Config().cidr_min_prefix == 16
+
+
 def test_dbscan_defaults_auto_tune_eps():
     """eps=0 means "derive it from the data" via the k-distance heuristic."""
     cfg = Config()

@@ -199,6 +199,45 @@ class Store:
             (limit,),
         ))
 
+    def active_host_blocks_in(self, network) -> list[str]:
+        """Active blocklist entries that are single hosts inside ``network``.
+
+        Filtered in Python rather than SQL because the blocklist holds tens of
+        rows, not millions, and correct subnet matching in SQLite would mean
+        string arithmetic on dotted quads. Network entries are skipped: this
+        answers "how many individual hosts here have we blocked", which is what
+        subnet escalation counts.
+        """
+        import ipaddress
+
+        out = []
+        for row in self.active_blocks():
+            value = row["ip"]
+            if "/" in value:
+                continue
+            try:
+                addr = ipaddress.ip_address(value)
+            except ValueError:
+                continue
+            if addr.version == network.version and addr in network:
+                out.append(value)
+        return out
+
+    def supersede_blocks(self, ips: Iterable[str], by: str, commit: bool = True) -> None:
+        """Deactivate host blocks now covered by the broader rule ``by``.
+
+        Keeps the reason auditable -- the row still explains why it stopped
+        being a rule of its own -- while keeping redundant deny lines out of
+        the generated file.
+        """
+        for ip in ips:
+            self.conn.execute(
+                "UPDATE blocklist SET active=0, reason=? WHERE ip=?",
+                (f"covered by {by}", ip),
+            )
+        if commit:
+            self.conn.commit()
+
     # -------------------------------------------------------- enforcement health
     def record_reload(self, ok: bool, detail: str = "", commit: bool = True) -> None:
         """Record the outcome of an nginx reload attempt.

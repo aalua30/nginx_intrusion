@@ -58,7 +58,8 @@ python nids.py detect                # batch-score the log + apply blocks
 python nids.py detect --log PATH     # ...score a specific log file
 python nids.py watch  --log PATH     # live tail + real-time blocking
 python nids.py report                # operator summary (offenders, metrics, blocklist)
-python nids.py unblock --ip 1.2.3.4  # manual removal
+python nids.py block --cidr 68.155.0.0/16 --reason "php scan"   # block a range
+python nids.py unblock --ip 1.2.3.4  # manual removal (also takes a CIDR)
 ```
 
 The default log is `C:\xampp\apache\logs\access.log` (override with
@@ -126,6 +127,34 @@ All thresholds are environment-overridable (`NIDS_RF_THRESHOLD`,
 default 1800), `NIDS_HOME_COUNTRY` (default `MX`; public IPs from other
 countries count as "foreign"), `NIDS_BEHAVIOR_CONTAMINATION`. See
 `nids/config.py`.
+
+### Subnet (CIDR) blocking
+
+Blocking single addresses does not stop an attacker who rotates them: the
+16 Aug 2026 PHP scan came from two hosts in `68.155.0.0/16`, eleven hours
+apart, and blocking the first did nothing about the second.
+
+Once `NIDS_CIDR_MIN_IPS` (default 2) distinct hosts inside one subnet have been
+blocked, NIDS escalates to a single `deny <network>;` rule and supersedes the
+individual host rules (their rows stay, marked `covered by <cidr>`).
+`NIDS_BLOCK_CIDR_PREFIX` (default 24, and `NIDS_BLOCK_CIDR_PREFIX6` default 64)
+sets how wide that subnet is; set `NIDS_CIDR_ESCALATION=false` to disable it.
+
+Note the default /24 is deliberately conservative — 256 addresses rather than
+65,536. The two IPs in the incident above sit in *different* /24s, so at the
+default they would not have escalated together; use `NIDS_BLOCK_CIDR_PREFIX=16`
+if you want a whole ISP allocation covered on the evidence of two hosts.
+
+Block a range you already know is hostile with
+`python nids.py block --cidr 68.155.0.0/16 --reason "php scan"`.
+
+**Four guards apply to both the automatic and manual paths**, because one bad
+rule denies the whole range: a prefix floor (`NIDS_CIDR_MIN_PREFIX`, default 16)
+so a typo cannot produce `deny 0.0.0.0/0`; a refusal to block private,
+loopback, link-local, multicast or reserved space (98% of this site's traffic
+is RFC1918 — a /16 over it would deny every internal user); and two allowlist
+checks, covering both a trusted IP inside the range and a trusted CIDR that
+overlaps it. A refused block prints which guard stopped it and exits non-zero.
 
 ### Scan detection
 

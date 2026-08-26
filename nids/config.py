@@ -104,6 +104,23 @@ class Config:
     # (scanning/brute-force) rather than legitimate bursty page loading.
     rate_err_frac: float = field(default_factory=lambda: _env_float("RATE_ERR_FRAC", 0.5))
 
+    # --- Subnet (CIDR) escalation --------------------------------------------
+    # Blocking single IPs does not stop a scanner that rotates addresses: the
+    # 16 Aug 2026 PHP scan came from two hosts in 68.155.0.0/16, 11 hours apart.
+    # When enough distinct IPs inside one subnet have been blocked, escalate to
+    # a single `deny <network>;` rule covering the range.
+    cidr_escalation: bool = field(default_factory=lambda: _env_bool("NIDS_CIDR_ESCALATION", True))
+    # Subnet size to escalate to. /24 (256 addresses) is the conservative unit;
+    # raise to 16 to cover a whole ISP allocation.
+    block_cidr_prefix: int = field(default_factory=lambda: _env_int("BLOCK_CIDR_PREFIX", 24))
+    block_cidr_prefix6: int = field(default_factory=lambda: _env_int("BLOCK_CIDR_PREFIX6", 64))
+    # Distinct blocked IPs inside a subnet before it is escalated.
+    cidr_min_ips: int = field(default_factory=lambda: _env_int("CIDR_MIN_IPS", 2))
+    # Hard floor on how wide a block may ever be. A prefix shorter than this is
+    # refused outright, so a mistyped config or CLI argument can never produce
+    # `deny 0.0.0.0/0` and take the whole site offline.
+    cidr_min_prefix: int = field(default_factory=lambda: _env_int("CIDR_MIN_PREFIX", 16))
+
     # --- Recon detection (long-horizon scanning) -----------------------------
     # The rate window above is 10s, which cannot express "this IP asked for 119
     # distinct paths that all 404'd". The recon window is the long horizon where

@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 from .config import CONFIG, Config
+from .netblock import containing_network, parse_network, why_unsafe
 from .store import Store
 
 log = logging.getLogger("nids.blocker")
@@ -46,19 +47,85 @@ class Blocker:
     # ------------------------------------------------------------------ public
     def block(self, ip: str, reason: str) -> bool:
         """Block ``ip`` (unless allowlisted). Returns True if state changed."""
-        if ip in self.config.allowlist:
+        # is_allowlisted, not `in self.config.allowlist`: the allowlist accepts
+        # CIDR entries, and literal membership would miss "10.10.3.25 is inside
+        # the allowlisted 10.10.0.0/16".
+        if self.config.is_allowlisted(ip):
             log.info("skip block for allowlisted ip %s", ip)
             return False
-        expires_at = (
-            time.time() + self.config.block_ttl_seconds
-            if self.config.block_ttl_seconds > 0
-            else None
-        )
-        self.store.upsert_block(ip, reason, expires_at)
+        self.store.upsert_block(ip, reason, self._expiry())
+        self._escalate(ip, reason)
         self.write_file()
         self.reload()
         log.info("blocked %s (reason=%s)", ip, reason)
         return True
+
+    def block_network(self, cidr: str, reason: str) -> bool:
+        """Block a whole range. Returns False (with a logged reason) if refused.
+
+        Every guard in ``netblock.why_unsafe`` applies -- an operator typing a
+        range by hand is exactly the path most likely to produce a
+        catastrophically wide rule.
+        """
+        network = parse_network(cidr)
+        if network is None:
+            log.error("not a valid network: %r", cidr)
+            return False
+        unsafe = why_unsafe(network, self.config)
+        if unsafe:
+            log.error("refusing to block %s: %s", network, unsafe)
+            return False
+
+        self.store.upsert_block(str(network), reason, self._expiry())
+        covered = self.store.active_host_blocks_in(network)
+        if covered:
+            self.store.supersede_blocks(covered, by=str(network))
+        self.write_file()
+        self.reload()
+        log.info("blocked network %s (reason=%s)", network, reason)
+        return True
+
+    def explain_network_block(self, cidr: str) -> str | None:
+        """Why ``cidr`` would be refused, or None if it is acceptable.
+
+        Lets the CLI tell the operator which guard stopped them instead of
+        failing silently.
+        """
+        network = parse_network(cidr)
+        if network is None:
+            return f"{cidr!r} is not a valid network or address"
+        return why_unsafe(network, self.config)
+
+    def _expiry(self) -> float | None:
+        return (
+            time.time() + self.config.block_ttl_seconds
+            if self.config.block_ttl_seconds > 0
+            else None
+        )
+
+    def _escalate(self, ip: str, reason: str) -> str | None:
+        """Promote to a subnet block once enough hosts in one range are blocked.
+
+        Blocking single addresses does not stop an attacker who rotates them.
+        Returns the network that was created, or None when nothing changed --
+        which is the common case and every guard's default.
+        """
+        if not self.config.cidr_escalation:
+            return None
+        network = containing_network(ip, self.config)
+        if network is None or why_unsafe(network, self.config):
+            return None
+
+        members = self.store.active_host_blocks_in(network)
+        if len(members) < self.config.cidr_min_ips:
+            return None
+
+        cidr = str(network)
+        self.store.upsert_block(cidr, f"escalated from {len(members)} ips: {reason}",
+                                self._expiry())
+        self.store.supersede_blocks(members, by=cidr)
+        log.warning("escalated %d blocked ip(s) to a subnet block: %s", len(members), cidr)
+        return cidr
 
     def block_many(self, ip_reasons: dict[str, str]) -> list[str]:
         """Block several IPs with a single file write + reload (batch path).
@@ -67,18 +134,19 @@ class Blocker:
         the IPs actually blocked.
         """
         blocked = []
-        expires_at = (
-            time.time() + self.config.block_ttl_seconds
-            if self.config.block_ttl_seconds > 0
-            else None
-        )
+        expires_at = self._expiry()
         for ip, reason in ip_reasons.items():
-            if ip in self.config.allowlist:
+            if self.config.is_allowlisted(ip):
                 continue
             self.store.upsert_block(ip, reason, expires_at, commit=False)
             blocked.append(ip)
         if blocked:
             self.store.commit()
+            # Escalate once all of the batch is recorded, so a distributed scan
+            # is judged on the whole batch rather than on whichever IP happened
+            # to be seen first.
+            for ip in blocked:
+                self._escalate(ip, ip_reasons[ip])
             self.write_file()
             self.reload()
             log.info("blocked %d ip(s): %s", len(blocked), blocked)

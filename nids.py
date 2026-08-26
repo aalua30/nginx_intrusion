@@ -115,6 +115,27 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_block(args) -> int:
+    """Block a whole range by hand.
+
+    Automatic escalation only fires once enough hosts in *one* subnet have been
+    blocked; this is for a range you already know is hostile. Every safety
+    guard still applies, and a refusal explains which one stopped it.
+    """
+    store = Store(CONFIG)
+    blocker = Blocker(store, CONFIG)
+    refusal = blocker.explain_network_block(args.cidr)
+    if refusal:
+        print(f"Refusing to block {args.cidr}: {refusal}", file=sys.stderr)
+        return 1
+    if blocker.block_network(args.cidr, reason=args.reason):
+        print(f"Blocked {args.cidr}")
+        print(f"Blocklist: {CONFIG.blocklist_path}")
+        return 0
+    print(f"Could not block {args.cidr}.", file=sys.stderr)
+    return 1
+
+
 def cmd_unblock(args) -> int:
     store = Store(CONFIG)
     blocker = Blocker(store, CONFIG)
@@ -147,8 +168,18 @@ def main(argv=None) -> int:
     p_report = sub.add_parser("report", help="print an operator summary")
     p_report.set_defaults(func=cmd_report)
 
-    p_unblock = sub.add_parser("unblock", help="remove an IP from the blocklist")
-    p_unblock.add_argument("--ip", required=True, help="IP address to unblock")
+    p_block = sub.add_parser("block", help="block an IP range (CIDR) by hand")
+    p_block.add_argument(
+        "--cidr", required=True,
+        help="network to block, e.g. 68.155.0.0/16 (a bare IP blocks that host)",
+    )
+    p_block.add_argument("--reason", default="manual", help="why, recorded in the rule")
+    p_block.set_defaults(func=cmd_block)
+
+    p_unblock = sub.add_parser("unblock", help="remove an IP or CIDR from the blocklist")
+    p_unblock.add_argument(
+        "--ip", required=True, help="IP address or CIDR range to unblock"
+    )
     p_unblock.set_defaults(func=cmd_unblock)
 
     args = parser.parse_args(argv)
