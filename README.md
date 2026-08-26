@@ -131,19 +131,31 @@ python -m pytest -q          # 315 tests
 ```
 
 The 19 mTLS tests that need MySQL **skip** rather than fail when no local
-MariaDB is reachable, so a clean checkout runs green without one.
+MariaDB is reachable, so a clean checkout runs green without one — but a green
+run on such a machine has not exercised revocation. See
+[`mtls/README.md`](mtls/README.md#tests) for what those cover and why they are
+not mocked.
 
-Most files map to a module. These are the ones worth knowing about:
+Two subsets are documented next to the thing they protect, and can be run on
+their own:
+
+* **[Enforcement](nginx/README.md#tests)** — 75 tests over the blocklist,
+  subnet guards and reload path. None need nginx or root.
+* **[mTLS](mtls/README.md#tests)** — 32 tests over the CA, certificate
+  lifecycle and OCSP responder; 19 need MariaDB.
+
+Most other files map to a module. These are the ones worth knowing about:
 
 | Suite | What it pins |
 |---|---|
 | `test_php_scan_regression.py` | The production incident, replayed from 30 verbatim log lines in `samples/php_scan_20260816.log`. Includes the hardest case: a model trained on clean traffic only — no PHP anywhere — must still block the scan on its **first** request. |
 | `test_signature_block.py` | Which signatures may block without the classifier having been trained on them, and — equally important — which may not. `is_scanner_ua` fires on 44 clean requests (internal tooling) and `sensitive_path` matches the site's own `Config.aspx`, so both are excluded by measurement, not opinion. |
 | `test_decide_policy.py` | The verdict policy: signature/RF/rate block; the Isolation Forest and DBSCAN corroborate only, never alone. |
-| `test_netblock.py`, `test_cidr_blocking.py` | Subnet escalation and its four guards. One bad range rule denies the whole site, so every refusal path is exercised — private space, allowlist overlap, the prefix floor, `0.0.0.0/0`. |
+| `test_netblock.py`, `test_cidr_blocking.py` | Subnet escalation and its four guards. One bad range rule denies the whole site, so every refusal path is exercised — private space, allowlist overlap, the prefix floor, `0.0.0.0/0`. ([detail](nginx/README.md#tests)) |
 | `test_dbscan.py` | Inductive scoring from persisted core samples, k-distance `eps` tuning, and going **inert** on degenerate data rather than flagging everything. |
 | `test_labeler.py`, `test_site_extensions.py` | The labelling rules and the self-correcting ones — a foreign extension returning 200 means the learned set is wrong, not that a request is an attack. |
-| `test_enforcement_health.py` | A failed nginx reload is recorded and surfaced. This is the gap that let a scan run unnoticed for two weeks: the blocklist was written, nginx never applied it. |
+| `test_enforcement_health.py` | A failed nginx reload is recorded and surfaced. This is the gap that let a scan run unnoticed for two weeks: the blocklist was written, nginx never applied it. ([detail](nginx/README.md#tests)) |
+| `test_mtls_ocsp_responder.py` | Revoking a certificate flips a running responder's answer GOOD → REVOKED with no restart and no cache — the property the mTLS design rests on. ([detail](mtls/README.md#tests)) |
 | `test_observe_only.py` | The behavioral model changes **no** verdict — two detectors over identical input must agree request-for-request. |
 
 Several exist because a bug got past review and into production; the docstrings
