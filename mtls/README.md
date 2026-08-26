@@ -132,7 +132,24 @@ want (renewal doesn't imply compromise).
 ## Configuration
 
 All values are environment-overridable (see `mtls/config.py`), loaded from
-the same `.env` file NIDS uses:
+the same `.env` file NIDS uses. Copy
+[`../.env.example`](../.env.example) to `.env` at the project root — it lists
+every `MTLS_*` variable below alongside the `NIDS_*` ones, commented out with
+its default, so an uncommented line is always a deliberate override.
+
+**Put the database password in `.env`, never in `.env.example`.** `.env` is
+gitignored; the example file is committed. `MTLS_DB_PASSWORD` is the one value
+here that is a real credential:
+
+```sh
+# in .env, not .env.example
+MTLS_DB_PASSWORD=your-real-password
+```
+
+Real environment variables still take precedence over both, so a secrets
+manager or systemd `EnvironmentFile=` can supply it instead — see the
+responder's unit file below, which is the natural place to do that on a
+production host.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -166,10 +183,26 @@ ExecStart=/usr/bin/python3 /path/to/nginx_intrusion/mtls_cli.py serve-ocsp --por
 Restart=on-failure
 User=mtls-oper
 WorkingDirectory=/path/to/nginx_intrusion
+# Keeps the DB password out of the repo checkout entirely. Real environment
+# variables win over .env, so this overrides whatever is in the project file.
+EnvironmentFile=-/etc/mtls-ocsp.env
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+Create that file readable only by the service user:
+
+```sh
+printf 'MTLS_DB_PASSWORD=your-real-password\n' | sudo tee /etc/mtls-ocsp.env >/dev/null
+sudo chown mtls-oper:mtls-oper /etc/mtls-ocsp.env
+sudo chmod 0600 /etc/mtls-ocsp.env
+```
+
+The leading `-` on `EnvironmentFile=` makes a missing file non-fatal, so the
+unit still starts on a host where the password lives elsewhere. Note systemd
+parses this file itself — plain `KEY=value` lines and `#` comments only, with
+no shell quoting or expansion.
 
 If nginx itself needs `sudo` to validate/reload (non-root operator, e.g. the
 `oper` user from the NIDS runbook), see
