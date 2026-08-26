@@ -214,6 +214,10 @@ add to a verdict another detector reached, but never block on its own.
 
 Any of these can also be set in a `.env` file at the project root (loaded
 automatically via `python-dotenv`; real environment variables still win).
+Copy [`.env.example`](.env.example) to `.env` as a starting point — it lists
+every variable with its default, all commented out, so an uncommented line is
+always a deliberate override. `.env` itself is gitignored; keep real
+credentials (e.g. `MTLS_DB_PASSWORD`) there.
 One notable non-`NIDS_`-prefixed variable: `USE_SUDO` (default `false`) —
 prefixes `nginx -t`/the reload command with `sudo`, for running NIDS as a
 non-root user. See [`nginx/README.md`](nginx/README.md#running-as-a-non-root-user-sudo).
