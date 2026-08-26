@@ -191,6 +191,40 @@ local `.p12` afterward, but:
 These are accepted residual risks of the "server generates the key" model
 described above, not oversights.
 
+## Revoking a certificate vs blocking an address
+
+This subsystem and the NIDS blocklist solve different problems, and reaching
+for the wrong one is a common mistake:
+
+* **A credential is compromised** — a laptop is stolen, someone leaves the
+  organisation. Revoke the certificate: `python mtls_cli.py revoke --serial
+  <serial> --reason "..."`. That cuts off one *identity*, immediately and with
+  no nginx reload, wherever they connect from.
+* **A host or network is hostile** — a scanner walking your endpoints, a range
+  with no legitimate users. Block the address: `python nids.py block --cidr
+  68.155.0.0/16 --reason "php scan"`. That cuts off a *network*, whatever
+  certificates it may hold. NIDS also does this automatically; see the root
+  [`../README.md`](../README.md#subnet-cidr-blocking).
+
+Blocking an address is still worth doing where mTLS already protects a
+location, because **mTLS only protects the locations you opted in**. Per-location
+enforcement means every `location` without an `$ssl_client_verify` check is
+open, so a scanner walking your endpoints is limited by the certificate only
+where you remembered to require one. A `deny` rule applies to the whole
+`server`, including everything you have not gated.
+
+What it does *not* do is save the TLS handshake. `deny` is an HTTP-level
+directive, and nginx has to finish the handshake before it can read a request
+at all — so a blocked client still completes TLS and only then receives its
+403, exactly as an uncertified one does. Dropping hostile traffic before the
+handshake needs a firewall (`iptables`/`nftables`), which is outside what this
+project manages.
+
+The two compose without conflict: `blocklist.conf` and `mtls.conf` are separate
+`include`s in the same `server` block (see
+[`../nginx/README.md`](../nginx/README.md)), and a blocked address is refused
+regardless of whether it presents a valid client certificate.
+
 ## Out of scope
 
 CSR-based issuance; a secure-download portal for delivering `.p12`s;
