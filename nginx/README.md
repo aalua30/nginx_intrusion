@@ -122,6 +122,8 @@ Override via environment variables (see `nids/config.py`):
 | `NIDS_BLOCK_CIDR_PREFIX` | `24`        | Subnet size to escalate to (`16` covers a whole ISP allocation) |
 | `NIDS_BLOCK_CIDR_PREFIX6` | `64`       | Same, for IPv6 |
 | `NIDS_CIDR_MIN_PREFIX` | `16`          | Hard floor on block width — anything wider is refused outright |
+| `NIDS_RECON_WINDOW` | `3600`           | Long-horizon scan window in seconds — the span over which distinct failing paths from one IP are counted |
+| `NIDS_RECON_MIN_PATHS` | `30`          | Distinct *failing* paths from one IP within that window before it counts as a path-walking scan |
 | `NIDS_GEOIP_DB`     | `data/GeoLite2-City.mmdb` | MaxMind DB for IP geolocation — Country or City edition (missing → country `UNKNOWN`) |
 | `NIDS_SESSION_GAP`  | `1800`           | Idle seconds that split a per-IP behavioral session |
 | `NIDS_HOME_COUNTRY` | `MX`             | Public IPs from other countries count as "foreign" |
@@ -129,6 +131,17 @@ Override via environment variables (see `nids/config.py`):
 
 The behavioral sequence detector + country enrichment are **observe-only**: they
 are recorded and shown in `python nids.py report`, but never add a `deny` rule.
+
+The recon window is deliberately far longer than `NIDS_RATE_WINDOW` (10s), which
+by design cannot see a scan spread over minutes. It counts distinct *failing*
+paths rather than a 4xx *fraction*, because a site that answers each probe with
+a redirect before the 404 dilutes that fraction to near the threshold — on real
+traffic it sat at 0.494 against a 0.5 cut-off.
+
+The remaining detection tunables — `NIDS_SITE_EXTENSIONS` (which file types this
+site legitimately serves; learned from its own 2xx traffic when unset) and the
+`NIDS_DBSCAN_*` knobs — are documented in the root
+[`../README.md`](../README.md#scan-detection).
 
 ## Out of scope (here)
 
