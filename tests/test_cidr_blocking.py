@@ -162,6 +162,35 @@ def test_manual_block_supersedes_covered_ip_rules(tmp_path):
     assert _denied(cfg) == {"68.155.0.0/16"}
 
 
+def test_a_bare_address_blocks_that_host_without_a_prefix(tmp_path):
+    """A single-host block must be stored the same way whichever path created it.
+
+    `deny 9.9.9.9/32;` and `deny 9.9.9.9;` are equivalent to nginx, but they are
+    different primary keys in the blocklist table -- so storing the /32 form
+    would let one host occupy two rows and emit two rules.
+    """
+    blocker, cfg = _blocker(tmp_path)
+    blocker.block_network("9.9.9.9", reason="manual")
+    assert _denied(cfg) == {"9.9.9.9"}
+
+
+def test_a_host_blocked_twice_by_either_path_stays_one_rule(tmp_path):
+    blocker, cfg = _blocker(tmp_path)
+    blocker.block("9.9.9.9", reason="signature")
+    blocker.block_network("9.9.9.9", reason="manual")
+    assert _denied(cfg) == {"9.9.9.9"}
+    rows = list(blocker.store.conn.execute(
+        "SELECT ip FROM blocklist WHERE active=1"
+    ))
+    assert len(rows) == 1
+
+
+def test_an_explicit_full_length_prefix_is_also_stored_bare(tmp_path):
+    blocker, cfg = _blocker(tmp_path)
+    blocker.block_network("9.9.9.9/32", reason="manual")
+    assert _denied(cfg) == {"9.9.9.9"}
+
+
 @pytest.mark.parametrize(
     "cidr", ["0.0.0.0/0", "68.0.0.0/8", "10.10.0.0/16", "127.0.0.0/24", "garbage"]
 )

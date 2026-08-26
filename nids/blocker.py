@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from .config import CONFIG, Config
-from .netblock import containing_network, parse_network, why_unsafe
+from .netblock import blocklist_key, containing_network, parse_network, why_unsafe
 from .store import Store
 
 log = logging.getLogger("nids.blocker")
@@ -76,14 +76,26 @@ class Blocker:
             log.error("refusing to block %s: %s", network, unsafe)
             return False
 
-        self.store.upsert_block(str(network), reason, self._expiry())
-        covered = self.store.active_host_blocks_in(network)
+        key = blocklist_key(network)
+        self.store.upsert_block(key, reason, self._expiry())
+        # A /32 covers only itself, and it *is* the row just written -- do not
+        # supersede it with itself.
+        covered = [ip for ip in self.store.active_host_blocks_in(network) if ip != key]
         if covered:
-            self.store.supersede_blocks(covered, by=str(network))
+            self.store.supersede_blocks(covered, by=key)
         self.write_file()
         self.reload()
-        log.info("blocked network %s (reason=%s)", network, reason)
+        log.info("blocked %s (reason=%s)", key, reason)
         return True
+
+    def normalize_network(self, cidr: str) -> str | None:
+        """How ``cidr`` will actually be stored, or None if unparseable.
+
+        Lets the CLI report the normalised form (``68.155.146.130/24`` ->
+        ``68.155.146.0/24``) instead of echoing what was typed.
+        """
+        network = parse_network(cidr)
+        return blocklist_key(network) if network is not None else None
 
     def explain_network_block(self, cidr: str) -> str | None:
         """Why ``cidr`` would be refused, or None if it is acceptable.
@@ -120,7 +132,7 @@ class Blocker:
         if len(members) < self.config.cidr_min_ips:
             return None
 
-        cidr = str(network)
+        cidr = blocklist_key(network)
         self.store.upsert_block(cidr, f"escalated from {len(members)} ips: {reason}",
                                 self._expiry())
         self.store.supersede_blocks(members, by=cidr)

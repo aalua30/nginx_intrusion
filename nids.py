@@ -128,8 +128,9 @@ def cmd_block(args) -> int:
     if refusal:
         print(f"Refusing to block {args.cidr}: {refusal}", file=sys.stderr)
         return 1
+    target = blocker.normalize_network(args.cidr) or args.cidr
     if blocker.block_network(args.cidr, reason=args.reason):
-        print(f"Blocked {args.cidr}")
+        print(f"Blocked {target}")
         print(f"Blocklist: {CONFIG.blocklist_path}")
         return 0
     print(f"Could not block {args.cidr}.", file=sys.stderr)

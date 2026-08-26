@@ -145,8 +145,31 @@ Note the default /24 is deliberately conservative — 256 addresses rather than
 default they would not have escalated together; use `NIDS_BLOCK_CIDR_PREFIX=16`
 if you want a whole ISP allocation covered on the evidence of two hosts.
 
-Block a range you already know is hostile with
-`python nids.py block --cidr 68.155.0.0/16 --reason "php scan"`.
+#### Blocking a range by hand
+
+Automatic escalation only fires once enough hosts in *one* subnet have been
+blocked. To block a range you already know is hostile — including the case
+above, whose two IPs never share a /24 — do it explicitly:
+
+```sh
+python nids.py block --cidr 68.155.0.0/16 --reason "php scan 2026-08-16"
+```
+```
+deny 68.155.0.0/16;  # php scan 2026-08-16
+```
+
+The reason is recorded in the rule, so a blocklist stays auditable months
+later. Host bits are normalised (`68.155.146.130/24` becomes
+`68.155.146.0/24`), a bare address blocks that single host, and any existing
+host rules the range covers are superseded rather than left as duplicates.
+`python nids.py unblock --ip 68.155.0.0/16` removes it again — `unblock` takes
+either form.
+
+On a server where NIDS runs as a non-root user, run this **as that user**
+(`sudo -u oper python nids.py block ...`): it rewrites the blocklist and
+reloads nginx through the same path as an automatic block, so it needs no
+extra sudoers entries but will leave root-owned files if run as root. See
+[`nginx/README.md`](nginx/README.md#manual-blocks-under-the-same-grant).
 
 **Four guards apply to both the automatic and manual paths**, because one bad
 rule denies the whole range: a prefix floor (`NIDS_CIDR_MIN_PREFIX`, default 16)
@@ -154,7 +177,13 @@ so a typo cannot produce `deny 0.0.0.0/0`; a refusal to block private,
 loopback, link-local, multicast or reserved space (98% of this site's traffic
 is RFC1918 — a /16 over it would deny every internal user); and two allowlist
 checks, covering both a trusted IP inside the range and a trusted CIDR that
-overlaps it. A refused block prints which guard stopped it and exits non-zero.
+overlaps it. A refused block names the guard that stopped it and exits
+non-zero, rather than silently doing nothing:
+
+```sh
+$ python nids.py block --cidr 10.10.0.0/16 --reason oops
+Refusing to block 10.10.0.0/16: 10.10.0.0/16 is a private range and must never be blocked
+```
 
 ### Scan detection
 

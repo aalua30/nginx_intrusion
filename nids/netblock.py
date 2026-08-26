@@ -116,3 +116,18 @@ def why_unsafe(network: Network, config: Config | None = None) -> Optional[str]:
 def is_network(value: str) -> bool:
     """True when a blocklist key names a range rather than a single host."""
     return "/" in (value or "")
+
+
+def blocklist_key(network: Network) -> str:
+    """How a network is stored in the blocklist (and written as a deny rule).
+
+    A full-length prefix is stored as the bare address: ``9.9.9.9`` rather than
+    ``9.9.9.9/32``. Both are equivalent to nginx, but the blocklist is keyed on
+    this string, so keeping two spellings would let a single host occupy two
+    rows -- one from an automatic block, one from a manual ``--cidr 9.9.9.9`` --
+    and emit two deny rules for the same address.
+    """
+    host_prefix = network.max_prefixlen
+    if network.prefixlen == host_prefix:
+        return str(network.network_address)
+    return str(network)
