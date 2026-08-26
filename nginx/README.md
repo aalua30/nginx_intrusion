@@ -106,7 +106,29 @@ before trusting any block.
 
 ## Configuration
 
-Override via environment variables (see `nids/config.py`):
+Override via environment variables, or in a `.env` file at the project root
+(loaded automatically via `python-dotenv`; real environment variables still
+win). Copy [`../.env.example`](../.env.example) to `.env` as a starting point —
+it lists every variable below with its default, commented out, so an
+uncommented line is always a deliberate override. `.env` is gitignored.
+
+On a host where NIDS runs as a non-root service user, that file has to be
+readable by **that** user, not just by you:
+
+```sh
+sudo chown oper:oper /path/to/nginx_intrusion/.env
+sudo chmod 0600 /path/to/nginx_intrusion/.env
+```
+
+The two failure modes differ, and only one is loud. A `.env` that exists but
+that user cannot read raises `PermissionError` on startup — `python-dotenv`
+checks `os.path.isfile()` and then opens without catching, so the service
+simply refuses to start. A `.env` that is *missing* is silent: every setting
+falls back to its default, `USE_SUDO` included, and the first you hear of it is
+a reload that never applied. If blocks stop taking effect, check the
+`[enforcement]` section of `python nids.py report`.
+
+Full reference (see `nids/config.py`):
 
 | Variable            | Default          | Meaning                                   |
 |---------------------|------------------|-------------------------------------------|
