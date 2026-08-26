@@ -127,8 +127,28 @@ one operator-facing "does this box need sudo for nginx" toggle, and both
 ## Tests
 
 ```sh
-python -m pytest -q
+python -m pytest -q          # 315 tests
 ```
+
+The 19 mTLS tests that need MySQL **skip** rather than fail when no local
+MariaDB is reachable, so a clean checkout runs green without one.
+
+Most files map to a module. These are the ones worth knowing about:
+
+| Suite | What it pins |
+|---|---|
+| `test_php_scan_regression.py` | The production incident, replayed from 30 verbatim log lines in `samples/php_scan_20260816.log`. Includes the hardest case: a model trained on clean traffic only — no PHP anywhere — must still block the scan on its **first** request. |
+| `test_signature_block.py` | Which signatures may block without the classifier having been trained on them, and — equally important — which may not. `is_scanner_ua` fires on 44 clean requests (internal tooling) and `sensitive_path` matches the site's own `Config.aspx`, so both are excluded by measurement, not opinion. |
+| `test_decide_policy.py` | The verdict policy: signature/RF/rate block; the Isolation Forest and DBSCAN corroborate only, never alone. |
+| `test_netblock.py`, `test_cidr_blocking.py` | Subnet escalation and its four guards. One bad range rule denies the whole site, so every refusal path is exercised — private space, allowlist overlap, the prefix floor, `0.0.0.0/0`. |
+| `test_dbscan.py` | Inductive scoring from persisted core samples, k-distance `eps` tuning, and going **inert** on degenerate data rather than flagging everything. |
+| `test_labeler.py`, `test_site_extensions.py` | The labelling rules and the self-correcting ones — a foreign extension returning 200 means the learned set is wrong, not that a request is an attack. |
+| `test_enforcement_health.py` | A failed nginx reload is recorded and surfaced. This is the gap that let a scan run unnoticed for two weeks: the blocklist was written, nginx never applied it. |
+| `test_observe_only.py` | The behavioral model changes **no** verdict — two detectors over identical input must agree request-for-request. |
+
+Several exist because a bug got past review and into production; the docstrings
+name the incident, so please don't quietly relax an assertion to make a change
+pass.
 
 ## Tuning
 
