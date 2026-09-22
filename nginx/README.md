@@ -104,6 +104,35 @@ A rule in the file is **not** a rule in force. If `[enforcement]` reports
 which is usually this sudoers configuration being wrong, and is worth fixing
 before trusting any block.
 
+## Is `watch` still seeing traffic?
+
+A tailer that has gone blind and one watching a quiet site look identical from
+outside: the process is up, the log is silent, nothing complains. A logrotate
+bug hid that way for a day before a PHP scan went unblocked.
+
+`watch` now warns when it has processed no request for `NIDS_STALE_AFTER`
+seconds (default 1800), and records a heartbeat that `report` reads back:
+
+```
+$ python nids.py report
+[watch]
+  STALE - last request seen 2026-09-06T03:14:02-06:00 (14h ago)
+    `watch` is running but seeing no traffic, or is not running.
+```
+
+In the watch log itself:
+
+```
+WARNING nids.tailer: no requests seen for 31m - is nginx still writing to this log?
+WARNING nids.tailer: traffic resumed after 34m of silence
+```
+
+It warns once per quiet period and re-arms when traffic returns, so a long
+outage cannot flood the log. Set `NIDS_STALE_AFTER=0` to disable it — sensible
+only for a site that genuinely goes silent overnight. For reference, the
+largest real gap between requests on this deployment's busiest day was one
+minute.
+
 ## Configuration
 
 Override via environment variables, or in a `.env` file at the project root
@@ -144,6 +173,8 @@ Full reference (see `nids/config.py`):
 | `NIDS_BLOCK_CIDR_PREFIX` | `24`        | Subnet size to escalate to (`16` covers a whole ISP allocation) |
 | `NIDS_BLOCK_CIDR_PREFIX6` | `64`       | Same, for IPv6 |
 | `NIDS_CIDR_MIN_PREFIX` | `16`          | Hard floor on block width — anything wider is refused outright |
+| `NIDS_STALE_AFTER`  | `1800`           | Warn when `watch` has seen no request for this many seconds (0 disables) |
+| `NIDS_HEARTBEAT`    | `60`             | Minimum seconds between watch-liveness writes |
 | `NIDS_RECON_WINDOW` | `3600`           | Long-horizon scan window in seconds — the span over which distinct failing paths from one IP are counted |
 | `NIDS_RECON_MIN_PATHS` | `30`          | Distinct *failing* paths from one IP within that window before it counts as a path-walking scan |
 | `NIDS_GEOIP_DB`     | `data/GeoLite2-City.mmdb` | MaxMind DB for IP geolocation — Country or City edition (missing → country `UNKNOWN`) |

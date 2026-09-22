@@ -136,6 +136,17 @@ class Store:
             if col not in have:
                 self.conn.execute(f"ALTER TABLE detections ADD COLUMN {col} {decl}")
 
+        # Watch liveness. One row, rewritten in place: "when did the tailer last
+        # actually process a request". Lets `report` answer "is watch still
+        # seeing traffic" without anyone tailing the watch process's own log.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS watch_activity (
+                   id             INTEGER PRIMARY KEY CHECK (id = 1),
+                   last_entry_ts  TEXT,
+                   last_seen_at   TEXT NOT NULL
+               )"""
+        )
+
         # Enforcement health. A written blocklist is not an enforced one: the
         # deny rules only take effect once nginx reloads, and that reload can
         # fail (bad sudoers, failed `nginx -t`) leaving the system looking
@@ -237,6 +248,25 @@ class Store:
             )
         if commit:
             self.conn.commit()
+
+    # ---------------------------------------------------------- watch liveness
+    def record_activity(self, last_entry_ts: str | None, commit: bool = True) -> None:
+        """Stamp "the tailer processed a request just now" (single row)."""
+        self.conn.execute(
+            """INSERT INTO watch_activity (id, last_entry_ts, last_seen_at)
+               VALUES (1, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                   last_entry_ts=excluded.last_entry_ts,
+                   last_seen_at=excluded.last_seen_at""",
+            (last_entry_ts, datetime.now(timezone.utc).isoformat()),
+        )
+        if commit:
+            self.conn.commit()
+
+    def last_activity(self) -> Optional[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM watch_activity WHERE id=1"
+        ).fetchone()
 
     # -------------------------------------------------------- enforcement health
     def record_reload(self, ok: bool, detail: str = "", commit: bool = True) -> None:

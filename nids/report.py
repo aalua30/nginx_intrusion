@@ -3,9 +3,28 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 from .config import CONFIG, Config
 from .store import Store
+from .tailer import humanize
+
+
+def _seconds_since(iso_ts: str | None) -> float | None:
+    """Seconds elapsed since an ISO timestamp, or None if it cannot be read.
+
+    Tolerates a naive timestamp by assuming UTC, so a row written by an older
+    version cannot break the report.
+    """
+    if not iso_ts:
+        return None
+    try:
+        when = datetime.fromisoformat(iso_ts)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - when).total_seconds()
 
 
 def build_report(store: Store, config: Config | None = None) -> str:
@@ -77,6 +96,27 @@ def build_report(store: Store, config: Config | None = None) -> str:
         out.append("  (none)")
     for c in countries:
         out.append(f"  {c['country']:<10} total={c['total']:<6} blocked={c['blocked'] or 0}")
+
+    # --- Watch liveness ---
+    #
+    # A tailer that has gone blind looks exactly like a quiet one from outside.
+    # Surfacing the last request it processed makes the difference checkable
+    # here, rather than only in the watch process's own log.
+    out.append("\n[watch]")
+    activity = store.last_activity()
+    if activity is None:
+        out.append("  no request processed by `watch` yet "
+                   "(never started, or started and never saw traffic)")
+    else:
+        quiet_for = _seconds_since(activity["last_seen_at"])
+        last = activity["last_entry_ts"] or activity["last_seen_at"]
+        if quiet_for is None:
+            out.append(f"  last request seen {last}")
+        elif config.stale_after_seconds and quiet_for >= config.stale_after_seconds:
+            out.append(f"  STALE - last request seen {last} ({humanize(quiet_for)} ago)")
+            out.append("    `watch` is running but seeing no traffic, or is not running.")
+        else:
+            out.append(f"  OK - last request seen {last} ({humanize(quiet_for)} ago)")
 
     # --- Enforcement health ---
     #

@@ -11,12 +11,12 @@ import logging
 import os
 import time
 from collections import deque
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .blocker import Blocker
 from .config import CONFIG, Config
 from .detector import Detector
-from .parser import parse_line
+from .parser import LogEntry, parse_line
 from .pipeline import handle_result
 from .store import Store
 
@@ -63,7 +63,82 @@ def _open_when_available(path: str, poll: float):
             time.sleep(poll)
 
 
-def follow(path: str, from_start: bool = False, poll: float = 0.5) -> Iterator[str]:
+def humanize(seconds: float) -> str:
+    """Compact duration for operator-facing messages: 45s, 31m, 14h, 3d."""
+    seconds = int(max(0, seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
+class ActivityMonitor:
+    """Notices when ``watch`` stops seeing requests.
+
+    A blind tailer and a quiet one are indistinguishable from outside: the
+    process is up, the log is silent, nothing complains. That is how the
+    logrotate bug (see :func:`follow`) stayed hidden for a day, and how a
+    failing nginx reload stayed hidden for two weeks. This turns "silently
+    broken" into "visibly quiet" two ways -- a warning in the watch log, and a
+    heartbeat row ``report`` can show on demand.
+
+    ``clock`` is injectable so the elapsed-time behaviour is testable without
+    sleeping through it.
+    """
+
+    def __init__(self, store: Store, config: Config | None = None, clock=time.time):
+        self.store = store
+        self.config = config or CONFIG
+        self._clock = clock
+        # Measured from startup, not from the first request: a tailer that
+        # never sees a single line is the worst case and must still warn.
+        self._last_line_at = clock()
+        self._warned = False
+        self._last_persist = 0.0
+
+    def record(self, entry: LogEntry) -> None:
+        """Note that a request was processed."""
+        now = self._clock()
+        if self._warned:
+            log.warning(
+                "traffic resumed after %s of silence", humanize(now - self._last_line_at)
+            )
+            self._warned = False
+        self._last_line_at = now
+
+        # Throttled: a busy log must not mean a database write per request.
+        if now - self._last_persist >= self.config.heartbeat_seconds:
+            try:
+                self.store.record_activity(entry.ts.isoformat())
+            except Exception as exc:  # pragma: no cover - never break the tailer
+                log.warning("could not record watch activity: %s", exc)
+            self._last_persist = now
+
+    def check(self) -> bool:
+        """Called on each idle poll. Returns True when it warned just now."""
+        threshold = self.config.stale_after_seconds
+        if not threshold or self._warned:
+            return False
+        quiet_for = self._clock() - self._last_line_at
+        if quiet_for < threshold:
+            return False
+        log.warning(
+            "no requests seen for %s - is nginx still writing to this log?",
+            humanize(quiet_for),
+        )
+        self._warned = True
+        return True
+
+
+def follow(
+    path: str,
+    from_start: bool = False,
+    poll: float = 0.5,
+    on_idle: Callable[[], None] | None = None,
+) -> Iterator[str]:
     """Yield lines appended to ``path``, across rotation and truncation.
 
     Handles both logrotate strategies, which fail in different ways:
@@ -90,7 +165,11 @@ def follow(path: str, from_start: bool = False, poll: float = 0.5) -> Iterator[s
                 yield line
                 continue
 
-            # No new data. Wait, then work out whether the file moved under us.
+            # No new data. Hand control back to the caller before sleeping --
+            # silence is precisely when the liveness check needs to run, and
+            # yielding only real lines would never give it a chance.
+            if on_idle is not None:
+                on_idle()
             time.sleep(poll)
             current = _path_identity(path)
 
@@ -143,11 +222,17 @@ def watch(
     processed = 0
     blocks = 0
 
-    log.info("watching %s (window=%ss)", path, window_seconds)
-    for raw in follow(path, from_start=from_start):
+    monitor = ActivityMonitor(store, config)
+    log.info(
+        "watching %s (window=%ss, stale warning after %s)",
+        path, window_seconds,
+        humanize(config.stale_after_seconds) if config.stale_after_seconds else "never",
+    )
+    for raw in follow(path, from_start=from_start, on_idle=monitor.check):
         entry = parse_line(raw)
         if entry is None:
             continue
+        monitor.record(entry)
 
         # Trim buffer to the rolling window relative to this entry's timestamp.
         cutoff = entry.ts.timestamp() - window_seconds

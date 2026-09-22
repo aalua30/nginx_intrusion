@@ -104,6 +104,18 @@ class Config:
     # (scanning/brute-force) rather than legitimate bursty page loading.
     rate_err_frac: float = field(default_factory=lambda: _env_float("RATE_ERR_FRAC", 0.5))
 
+    # --- Watch liveness -------------------------------------------------------
+    # A blind tailer and a quiet one look identical from outside: the process is
+    # up, the log is silent, nothing complains. That is how a logrotate bug went
+    # unnoticed for a day. Warn when `watch` has seen no request for this long.
+    # Measured against real traffic: the largest genuine gap in a full
+    # production day was 1 minute, so 30 minutes is ample headroom. Set 0 to
+    # disable (appropriate for a site with real overnight silence).
+    stale_after_seconds: int = field(default_factory=lambda: _env_int("STALE_AFTER", 1800))
+    # Minimum seconds between heartbeat writes, so a busy log does not mean a
+    # database write per request.
+    heartbeat_seconds: int = field(default_factory=lambda: _env_int("HEARTBEAT", 60))
+
     # --- Subnet (CIDR) escalation --------------------------------------------
     # Blocking single IPs does not stop a scanner that rotates addresses: the
     # 16 Aug 2026 PHP scan came from two hosts in 68.155.0.0/16, 11 hours apart.
