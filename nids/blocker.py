@@ -18,6 +18,7 @@ A real server activates enforcement with one line in its http/server block::
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import shutil
@@ -26,7 +27,9 @@ import time
 from pathlib import Path
 
 from .config import CONFIG, Config
-from .netblock import blocklist_key, containing_network, parse_network, why_unsafe
+from .netblock import (
+    blocklist_key, containing_network, is_network, parse_network, why_unsafe,
+)
 from .store import Store
 
 log = logging.getLogger("nids.blocker")
@@ -46,13 +49,32 @@ class Blocker:
 
     # ------------------------------------------------------------------ public
     def block(self, ip: str, reason: str) -> bool:
-        """Block ``ip`` (unless allowlisted). Returns True if state changed."""
+        """Block ``ip`` (unless allowlisted). Returns True if state changed.
+
+        An IP already covered by an active rule -- its own, or a subnet's --
+        is only *recorded* (hits, last_seen, expiry), not re-enforced. nginx
+        logs every request it denies, so a blocked scanner keeps reappearing
+        in the tailed log; re-running ``nginx -t`` + reload for each of those
+        lines meant one production reload per probe for a rule already in
+        force. The exception is when the last reload failed: then the rule is
+        written but not enforced, and the repeat hit retries it, so fixing a
+        broken sudoers/nginx setup is picked up without a restart.
+        """
         # is_allowlisted, not `in self.config.allowlist`: the allowlist accepts
         # CIDR entries, and literal membership would miss "10.10.3.25 is inside
         # the allowlisted 10.10.0.0/16".
         if self.config.is_allowlisted(ip):
             log.info("skip block for allowlisted ip %s", ip)
             return False
+
+        rule = self._active_rule_covering(ip)
+        if rule is not None:
+            self.store.touch_block(rule, self._expiry())
+            if not self._last_reload_ok():
+                self.write_file()
+                self.reload()
+            return False
+
         self.store.upsert_block(ip, reason, self._expiry())
         self._escalate(ip, reason)
         self.write_file()
@@ -107,6 +129,34 @@ class Blocker:
         if network is None:
             return f"{cidr!r} is not a valid network or address"
         return why_unsafe(network, self.config)
+
+    def _active_rule_covering(self, ip: str) -> str | None:
+        """The active blocklist key that already denies ``ip``, if any.
+
+        Prefers the host's own rule; otherwise any active range containing it.
+        """
+        try:
+            addr = ipaddress.ip_address((ip or "").strip())
+        except ValueError:
+            return None
+        covering = None
+        for row in self.store.active_blocks():
+            key = row["ip"]
+            if key == ip:
+                return key
+            network = parse_network(key) if is_network(key) else None
+            if covering is None and network is not None \
+                    and network.version == addr.version and addr in network:
+                covering = key
+        return covering
+
+    def _last_reload_ok(self) -> bool:
+        """True when the most recent reload took, i.e. the file is in force."""
+        try:
+            last = self.store.last_reload()
+        except Exception:  # pragma: no cover - defensive
+            return False
+        return last is not None and bool(last["ok"])
 
     def _expiry(self) -> float | None:
         return (

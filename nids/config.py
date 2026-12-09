@@ -181,6 +181,56 @@ class Config:
         default_factory=lambda: _env_float("BEHAVIOR_CONTAMINATION", 0.05)
     )
 
+    # --- Agents (offline, self-hosted model) ---------------------------------
+    # No log data leaves the organization: model traffic goes only to
+    # agent_ollama_url, and only to a private/loopback endpoint serving a local
+    # model (hosted/":cloud" models are refused). Agents are off by default and
+    # never run inside `watch` or `detect`.
+    agent_enabled: bool = field(default_factory=lambda: _env_bool("NIDS_AGENT_ENABLED", False))
+    # Kill switch for operator-approved learned rules; on unless explicitly off.
+    learned_rules_enabled: bool = field(
+        default_factory=lambda: _env("LEARNED_RULES", "on").strip().lower()
+        not in ("off", "0", "false", "no")
+    )
+    agent_ollama_url: str = field(
+        default_factory=lambda: _env("AGENT_OLLAMA_URL", "http://127.0.0.1:11434")
+    )
+    # Must be set explicitly; empty means the agents refuse to run.
+    agent_model: str = field(default_factory=lambda: _env("AGENT_MODEL", ""))
+    agent_max_cases: int = field(default_factory=lambda: _env_int("AGENT_MAX_CASES", 20))
+    agent_max_clusters: int = field(default_factory=lambda: _env_int("AGENT_MAX_CLUSTERS", 5))
+    agent_call_timeout: int = field(default_factory=lambda: _env_int("AGENT_CALL_TIMEOUT", 180))
+    agent_temperature: float = field(default_factory=lambda: _env_float("AGENT_TEMPERATURE", 0.1))
+    # Provisional thresholds; re-measured against real traffic later.
+    agent_iso_cut: float = field(default_factory=lambda: _env_float("AGENT_ISO_CUT", 0.7))
+    agent_min_cluster: int = field(default_factory=lambda: _env_int("AGENT_MIN_CLUSTER", 5))
+    agent_min_cluster_ips: int = field(default_factory=lambda: _env_int("AGENT_MIN_CLUSTER_IPS", 2))
+    agent_coverage: float = field(default_factory=lambda: _env_float("AGENT_COVERAGE", 0.8))
+    # Seconds allowed for a learned-rule reference-log check.
+    agent_check_budget: float = field(default_factory=lambda: _env_float("AGENT_CHECK_BUDGET", 30))
+    agent_common_pages: int = field(default_factory=lambda: _env_int("AGENT_COMMON_PAGES", 50))
+    agent_memory_db: Path = field(
+        default_factory=lambda: _env_path("AGENT_MEMORY_DB", ROOT / "data" / "agent_memory.db")
+    )
+    # Known-clean logs a proposed rule must not match. Comma-separated; relative
+    # entries resolve against the project root.
+    reference_logs: tuple[Path, ...] = field(
+        default_factory=lambda: tuple(
+            (Path(p) if Path(p).is_absolute() or Path(p).root else ROOT / p)
+            for p in (
+                e.strip()
+                for e in _env(
+                    "REFERENCE_LOG",
+                    "logs/access.log-20261205,logs/access.log-20261206,logs/access.log-20261207",
+                ).split(",")
+            )
+            if p
+        )
+    )
+    reference_max_age_days: int = field(
+        default_factory=lambda: _env_int("REFERENCE_MAX_AGE_DAYS", 30)
+    )
+
     def is_allowlisted(self, ip: str) -> bool:
         """True if ``ip`` matches an allowlist entry (exact IP or CIDR network)."""
         nets = self._allow_networks()

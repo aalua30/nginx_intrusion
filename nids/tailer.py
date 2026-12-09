@@ -133,6 +133,69 @@ class ActivityMonitor:
         return True
 
 
+class BlockSweeper:
+    """Lifts expired blocks (``NIDS_BLOCK_TTL``) from a running process.
+
+    ``Blocker.sweep`` is what removes a block whose expiry has passed, but a
+    sweep only happens when something calls it -- and for a long time nothing
+    did, so every TTL silently behaved as "permanent". ``watch`` calls this on
+    every request *and* on every idle poll: a busy log may never go idle, and a
+    quiet one may never yield a line, and expiry has to happen in both.
+
+    Throttled to one sweep per :attr:`INTERVAL_SECONDS` so a busy log does not
+    mean a blocklist query per request; a block therefore outlives its TTL by
+    at most that long. Runs regardless of the current TTL setting, so rows
+    written while a TTL was configured still expire after it is turned off.
+    """
+
+    INTERVAL_SECONDS = 60
+
+    def __init__(self, blocker: Blocker, clock=time.time):
+        self.blocker = blocker
+        self._clock = clock
+        self._last_sweep: float | None = None
+
+    def maybe_sweep(self) -> list[str]:
+        """Sweep if the interval has elapsed. Returns the IPs it unblocked."""
+        now = self._clock()
+        if self._last_sweep is not None and now - self._last_sweep < self.INTERVAL_SECONDS:
+            return []
+        self._last_sweep = now
+        try:
+            return self.blocker.sweep()
+        except Exception as exc:  # pragma: no cover - never break the tailer
+            log.warning("could not sweep expired blocks: %s", exc)
+            return []
+
+
+class RuleRefresher:
+    """Picks up learned-rule promotions in a running ``watch``.
+
+    A rule an operator promotes while ``watch`` is busy must take effect within
+    :attr:`INTERVAL_SECONDS`, not only when the log goes quiet, so ``watch``
+    calls this per line and on idle. The check is a cheap version read.
+    """
+
+    INTERVAL_SECONDS = 30
+
+    def __init__(self, detector: Detector, clock=time.time):
+        self.detector = detector
+        self._clock = clock
+        self._last: float | None = None
+
+    def maybe_refresh(self) -> bool:
+        """Refresh if the interval has elapsed. True when rules were reloaded."""
+        now = self._clock()
+        if self._last is not None and now - self._last < self.INTERVAL_SECONDS:
+            return False
+        self._last = now
+        try:
+            return bool(self.detector.refresh_learned())
+        except Exception as exc:  # pragma: no cover - never break the tailer
+            log.warning("could not refresh learned rules: %s", exc)
+            return False
+
+
 def follow(
     path: str,
     from_start: bool = False,
@@ -209,6 +272,7 @@ def watch(
     config: Config | None = None,
     from_start: bool = False,
     max_lines: int | None = None,
+    refresher_clock: Callable[[], float] = time.time,
 ) -> int:
     """Tail ``path`` and act on each new request. Returns number of blocks made.
 
@@ -223,12 +287,23 @@ def watch(
     blocks = 0
 
     monitor = ActivityMonitor(store, config)
+    sweeper = BlockSweeper(blocker)
+    sweeper.maybe_sweep()  # lift anything that expired while we were down
+    refresher = RuleRefresher(detector, refresher_clock)
+
+    def on_idle() -> None:
+        monitor.check()
+        sweeper.maybe_sweep()
+        refresher.maybe_refresh()
+
     log.info(
         "watching %s (window=%ss, stale warning after %s)",
         path, window_seconds,
         humanize(config.stale_after_seconds) if config.stale_after_seconds else "never",
     )
-    for raw in follow(path, from_start=from_start, on_idle=monitor.check):
+    for raw in follow(path, from_start=from_start, on_idle=on_idle):
+        sweeper.maybe_sweep()
+        refresher.maybe_refresh()
         entry = parse_line(raw)
         if entry is None:
             continue

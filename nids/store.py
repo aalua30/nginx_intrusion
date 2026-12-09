@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
+from .agent_store import AgentStoreMixin
 from .config import CONFIG, Config
 from .parser import LogEntry
 
@@ -102,7 +103,7 @@ CREATE TABLE IF NOT EXISTS rate_state (
 """
 
 
-class Store:
+class Store(AgentStoreMixin):
     def __init__(self, config: Config | None = None):
         self.config = config or CONFIG
         self.config.ensure_dirs()
@@ -160,6 +161,8 @@ class Store:
                )"""
         )
 
+        self._migrate_agent()
+
     # ------------------------------------------------------------------ events
     def add_event(self, e: LogEntry, commit: bool = True) -> int:
         cur = self.conn.execute(
@@ -184,14 +187,17 @@ class Store:
         iso_score: float, rate_score: float, verdict: int, reason: str, action: str,
         behavior_score: float | None = None, behavior_reason: str | None = None,
         country: str | None = None, dbscan_score: float = 0.0, commit: bool = True,
+        shadow_rules: str = "",
     ) -> int:
         cur = self.conn.execute(
             """INSERT INTO detections
                (event_id, ip, ts, rf_score, iso_score, rate_score, verdict, reason,
-                action, behavior_score, behavior_reason, country, dbscan_score)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                action, behavior_score, behavior_reason, country, dbscan_score,
+                shadow_rules)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (event_id, ip, ts_iso, rf_score, iso_score, rate_score, verdict, reason,
-             action, behavior_score, behavior_reason, country, dbscan_score),
+             action, behavior_score, behavior_reason, country, dbscan_score,
+             shadow_rules),
         )
         if commit:
             self.conn.commit()
@@ -376,6 +382,27 @@ class Store:
                    active=1,
                    expires_at=excluded.expires_at""",
             (ip, now, now, reason, expires_at),
+        )
+        if commit:
+            self.conn.commit()
+
+    def touch_block(self, ip: str, expires_at: float | None, commit: bool = True) -> None:
+        """Record a repeat hit on a rule that is already active.
+
+        Unlike :meth:`upsert_block` this leaves the rule's reason alone and
+        never reactivates anything -- it only bumps the audit counters and
+        pushes the expiry forward, so an attacker still hammering a block stays
+        blocked for as long as it keeps at it. The expiry never moves earlier:
+        a permanent rule (NULL) stays permanent, and a shorter (or no) TTL
+        leaves a later expiry alone.
+        """
+        self.conn.execute(
+            """UPDATE blocklist SET hits=hits+1, last_seen=?,
+                   expires_at=CASE WHEN expires_at IS NULL THEN NULL
+                                   WHEN ? IS NULL THEN expires_at
+                                   ELSE MAX(expires_at, ?) END
+               WHERE ip=? AND active=1""",
+            (time.strftime("%Y-%m-%dT%H:%M:%S"), expires_at, expires_at, ip),
         )
         if commit:
             self.conn.commit()
