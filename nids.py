@@ -15,11 +15,13 @@ import json
 import logging
 import sys
 
+from nids import cli_agent
 from nids.behavior import load_behavior, train_behavior
 from nids.blocker import Blocker
 from nids.config import CONFIG
 from nids.detector import Detector
 from nids.geoip import GeoIP
+from nids.learned_rules import LearnedRuleSet
 from nids.models import RateDetector, load_models, missing_features, train_models
 from nids.parser import parse_file
 from nids.pipeline import handle_batch
@@ -65,7 +67,8 @@ def _build_detector(store: Store) -> Detector | None:
         )
     behavior = load_behavior(store, CONFIG)  # optional; observe-only
     return Detector(models, store, CONFIG, RateDetector(CONFIG),
-                    behavior=behavior, geoip=GeoIP(CONFIG))
+                    behavior=behavior, geoip=GeoIP(CONFIG),
+                    learned=LearnedRuleSet.from_store(store, CONFIG))
 
 
 def cmd_detect(args) -> int:
@@ -74,6 +77,10 @@ def cmd_detect(args) -> int:
     if detector is None:
         return 1
     blocker = Blocker(store, CONFIG)
+    # A deployment that runs `detect` from cron has no `watch` to expire
+    # blocks, so every run lifts whatever NIDS_BLOCK_TTL has expired.
+    for ip in blocker.sweep():
+        print(f"  expired {ip}")
     log_path = args.log or str(CONFIG.default_log)
     entries = list(parse_file(log_path))
     if not entries:
@@ -182,6 +189,8 @@ def main(argv=None) -> int:
         "--ip", required=True, help="IP address or CIDR range to unblock"
     )
     p_unblock.set_defaults(func=cmd_unblock)
+
+    cli_agent.register(sub)
 
     args = parser.parse_args(argv)
     _log_setup(getattr(args, "verbose", False))

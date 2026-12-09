@@ -167,7 +167,7 @@ Full reference (see `nids/config.py`):
 | `NIDS_VALIDATE_CMD` | `nginx -t`       | Config-validation command run before reload |
 | `USE_SUDO`          | `false`          | Prefix the validate/reload command with `sudo` (see `.env`) |
 | `NIDS_ALLOWLIST`    | `127.0.0.1,::1`  | Comma-separated IPs and/or CIDR networks (e.g. `10.10.0.0/16`) that are never blocked |
-| `NIDS_BLOCK_TTL`    | `0`              | Block lifetime in seconds (0 = permanent) |
+| `NIDS_BLOCK_TTL`    | `0`              | Block lifetime in seconds (0 = permanent). Expired blocks are lifted by `watch` within a minute, and at the start of every `detect` run; a repeat offence pushes the expiry forward |
 | `NIDS_CIDR_ESCALATION` | `true`        | Escalate to a subnet block once enough hosts in one range are blocked |
 | `NIDS_CIDR_MIN_IPS` | `2`              | Distinct blocked hosts in a subnet before escalating |
 | `NIDS_BLOCK_CIDR_PREFIX` | `24`        | Subnet size to escalate to (`16` covers a whole ISP allocation) |
@@ -196,15 +196,263 @@ site legitimately serves; learned from its own 2xx traffic when unset) and the
 `NIDS_DBSCAN_*` knobs — are documented in the root
 [`../README.md`](../README.md#scan-detection).
 
+## Agents
+
+Optional, **offline** LLM agents help review what the detector did. They never
+run inside `watch` or `detect` (those stay deterministic and model-free), they
+never touch `.env`, the blocklist or nginx, and every change they cause is a
+human command. The model is a self-hosted [Ollama](https://ollama.com); no log
+data leaves the organization.
+
+| Agent (`agent --only ...`) | What it does |
+|---|---|
+| `investigate` | One structured `CaseReport` per newly blocked address or range. Read it with `case show`. |
+| `propose` | Clusters unblocked anomalies and proposes one regex rule per cluster. Deterministic checks decide whether a human ever sees it. |
+| `feedback` | Turns an operator verdict into site facts (memory) and proposals (allowlist, site extensions, label exceptions). |
+
+### Settings
+
+All off by default; see [`../.env.example`](../.env.example) for the full list.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NIDS_AGENT_ENABLED` | `false` | Master switch for `python nids.py agent` |
+| `NIDS_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | The only host model traffic goes to |
+| `NIDS_AGENT_MODEL` | *(empty)* | Must be set; empty is refused |
+| `NIDS_AGENT_MAX_CASES` / `_MAX_CLUSTERS` | `20` / `5` | Model calls per run, per stage |
+| `NIDS_AGENT_CALL_TIMEOUT` | `180` | Seconds per call |
+| `NIDS_AGENT_TEMPERATURE` | `0.1` | |
+| `NIDS_AGENT_ISO_CUT`, `_MIN_CLUSTER`, `_MIN_CLUSTER_IPS` | `0.7`, `5`, `2` | What counts as a leftover and a worthwhile cluster. **Provisional**, see [Measuring the thresholds](#measuring-the-thresholds) |
+| `NIDS_AGENT_COVERAGE`, `_CHECK_BUDGET`, `_COMMON_PAGES` | `0.8`, `30`, `50` | Rule gates: minimum cluster coverage, reference-scan time budget (s), how many top 2xx pages a rule may never match |
+| `NIDS_AGENT_MEMORY_DB` | `data/agent_memory.db` | Agent memory (separate from `nids.db`) |
+| `NIDS_REFERENCE_LOG` | the three `logs/access.log-202612xx` files | Known-clean logs a proposed rule must not match |
+| `NIDS_REFERENCE_MAX_AGE_DAYS` | `30` | `report` warns when the newest clean request is older |
+| `NIDS_LEARNED_RULES` | `on` | Kill switch, see below |
+
+### Three guards before any request
+
+All three run before a chat client exists, on every `agent` run (`nids/agents/llm.py`):
+
+1. **Tracing guard.** LangChain's LangSmith integration would POST every
+   prompt (log excerpts included) to `api.smith.langchain.com` or another
+   tracing server. `agent` refuses to start if any of `LANGSMITH_TRACING`,
+   `LANGSMITH_TRACING_V2`, `LANGCHAIN_TRACING`, `LANGCHAIN_TRACING_V2`,
+   `LANGSMITH_OTEL_ENABLED` or `LANGSMITH_OTEL_ONLY` is set to anything other
+   than an explicit false (`""`, `0`, `false`, `no`, `off`), or if any of
+   `LANGSMITH_ENDPOINT`, `LANGCHAIN_ENDPOINT`, `LANGSMITH_RUNS_ENDPOINTS` or
+   `LANGSMITH_TRACING_MODE` is set at all. (langsmith reads `TRACING_V2`, then
+   `TRACING`, under both the `LANGSMITH_` and `LANGCHAIN_` prefixes.) As a
+   cross-check it then asks langsmith itself (`tracing_is_enabled()`, cache
+   cleared first) and refuses if that says yes. `.env` counts: it is loaded
+   into the environment. The message names the variable.
+2. **Endpoint guard.** `NIDS_AGENT_OLLAMA_URL` must resolve, for every address, to
+   loopback or private space (127/8, ::1, 10/8, 172.16/12, 192.168/16, fc00::/7).
+   The list is explicit, not "not public", so tunnel and translation ranges
+   (Teredo, 6to4, NAT64) are refused. Use an IP literal for
+   `NIDS_AGENT_OLLAMA_URL` (e.g. `http://192.168.13.151:11434`), not a host
+   name: the guard resolves the name once and the HTTP client resolves it
+   again, so a name whose DNS answer changes in between (DNS rebinding) could
+   point the second lookup at a public host. A literal has nothing to rebind.
+3. **Model guard.** The configured model must appear in the server's
+   `/api/tags`, must have no `remote_host`/`remote_model`, no `:cloud`/`-cloud`
+   tag, and must advertise the `tools` capability. `:cloud` models are refused
+   even when the URL is private, because Ollama forwards them to ollama.com:
+   the log excerpts in the prompt would leave the building through your own
+   server.
+
+Model traffic ignores proxy environment variables and does not follow
+redirects (the `/api/tags` lookup refuses them outright). A refusal makes
+`agent` exit 2 and call nothing.
+
+The transport is plain HTTP to a LAN address. That is acceptable only on a
+network you control; put the model host on the same segment or behind a
+private tunnel, never across the internet.
+
+### Learned rules use RE2
+
+Learned rules run on [RE2](https://github.com/google/re2) (the `google-re2`
+package, in `requirements.txt`), so a model-written pattern cannot cause
+catastrophic backtracking. `google-re2` is now needed to even import the
+detector. RE2 differs from Python `re`:
+
+* `\d`, `\w` and `\b` are ASCII-only;
+* `$` does not match before a trailing newline, and `\Z` is unsupported;
+* backreferences and lookarounds are unsupported (a rule using them fails the checks).
+
+A rule sees only the first **16 KiB** (16384 characters) of its field. That is
+above nginx's default request-line and header limits (~8 KiB, from
+`large_client_header_buffers`), so an attacker cannot pad a request to push
+the attack out of the window. The proposal checks truncate the same way, so
+they test exactly what `watch` runs. If you raise nginx's buffers above 16 KiB,
+know that anything past the window is not matched.
+
+### Running it
+
+```sh
+python nids.py agent               # all stages
+python nids.py agent --only propose
+```
+
+One run at a time (a lock in the database; a second run exits 0 and says so).
+A lock left by a crashed run is taken over once it is older than
+`max(3600, 2 x (MAX_CASES + MAX_CLUSTERS) x CALL_TIMEOUT + 1800)` seconds
+(each call may be retried once). A stage that fails is recorded and shown in
+`report`, and does not stop the others. Exit codes: 0 ok, 1 a stage failed,
+2 refused by a guard.
+
+Retry limits, so one bad item cannot stall a stage forever:
+
+* **propose**: a cluster the model answers `no_rule` for is remembered
+  (`propose_no_rule:<cluster key>` in `agent_state`) and not asked again;
+  a cluster whose call fails three times is stored as `gate_failed`. Either
+  way the watermark moves past it.
+* **feedback**: a verdicted case whose processing raises is retried on the
+  next run; on the third failure (`feedback_attempts:<case id>`) it is logged,
+  counted `poisoned` in the run summary and skipped, so later verdicts are
+  still processed. A failing fact extractor is not a failure: the case gets no
+  site facts (`extract_error`), its proposals are still made, and a retry does
+  not store the same fact twice.
+
+systemd (`/etc/systemd/system/nids-agent.service` and `.timer`). It is
+`Type=oneshot` and deliberately has **no** `Restart=on-failure`: a failed
+run (a down model server, say) should wait for the next tick, not hammer it.
+
+```ini
+# nids-agent.service
+[Unit]
+Description=NIDS agents (one pass)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=oper
+WorkingDirectory=/path/to/nginx_intrusion
+ExecStart=/path/to/nginx_intrusion/.venv/bin/python nids.py agent
+```
+
+```ini
+# nids-agent.timer
+[Unit]
+Description=Run the NIDS agents every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+```
+
+`sudo systemctl enable --now nids-agent.timer`. Or from cron, every 15 minutes:
+
+```cron
+*/15 * * * * cd /path/to/nginx_intrusion && .venv/bin/python nids.py agent >> data/agent.log 2>&1
+```
+
+### Review workflow
+
+Nothing a model says is acted on until you say so.
+
+```sh
+python nids.py report                          # [agents] section: cases, proposals, errors
+python nids.py case list --open
+python nids.py case show 7                     # the model's CaseReport
+python nids.py case verdict 7 tp               # or: fp --note "198.51.100.4 is our uptime poller"
+python nids.py rule list --status proposed
+python nids.py rule show 3                     # pattern + check report
+python nids.py rule approve 3                  # proposed -> shadow
+#   ... let `watch`/`detect` run; shadow rules record matches, change no verdict
+python nids.py rule promote 3                  # shadow -> enforced (shows match stats; --yes to skip the prompt)
+python nids.py rule retire 3                   # or: rule reject 3 (proposed only)
+python nids.py proposal list --pending
+python nids.py proposal accept 5               # label exception: applied at next train
+```
+
+A rule only reaches `proposed` after the deterministic gates pass: valid RE2,
+no match in the reference logs, covers the cluster, matches no common site
+page, and is not already covered by a built-in signature or another rule.
+Otherwise it is stored as `gate_failed` and never shown for approval. An
+enforced rule blocks like a built-in signature (reason `learned:<id>`); the
+allowlist is still checked first. `proposal accept` for an allowlist or site
+extension **prints the `.env` line to add and never edits `.env`**; restart
+`watch` after you add it. The line is rebuilt from the configuration in force
+when you accept (so accepting two pending allowlist proposals in turn keeps
+both), followed by `adds: ...` naming what is new. An `fp` verdict on a block
+caused by a learned rule also proposes retiring that rule, with or without a
+note.
+
+The feedback agent sees at most the 20 newest events of the case target, and
+checks a proposed label exception against at most the 2000 newest events of
+each true-positive target.
+
+`watch` re-reads the rule set within 30 seconds of a promotion; no restart.
+
+### Reference logs and the 30-day warning
+
+Proposed rules are checked against the logs in `NIDS_REFERENCE_LOG`. Setting
+that variable is your **attestation** that those logs contain no attack
+traffic: a rule that matches nothing in them is assumed safe. Only point it at
+logs you have reviewed. If any listed file is missing, unreadable or empty, or
+fewer than 90% of its non-empty lines parse (a format change), the
+check fails closed: nothing is proposed, the watermark does not advance, and
+`agent` prints a warning. `report` shows the reference logs as `OK`,
+`STALE` (newest clean request older than `NIDS_REFERENCE_MAX_AGE_DAYS`, 30 by
+default) or `UNAVAILABLE`. Refresh them (and re-attest) when you see `STALE`.
+
+### Kill switch
+
+`NIDS_LEARNED_RULES=off` (also `0`, `false`, `no`) makes `watch` and `detect`
+ignore every learned rule, enforced or shadow, on the next start. Built-in
+detection is unchanged. Rules stay in the database; set it back to `on` to resume.
+`report` still lists rules awaiting a decision, under "learned rules disabled
+— not evaluated by watch/detect".
+
+### Measuring the thresholds
+
+The numeric defaults above are provisional. `scripts/measure_agent_thresholds.py`
+scores the reference logs with the current model and prints **aggregates only**
+(counts, percentiles, shares; never a path, address, user agent or log line, so
+the output is safe to paste):
+
+```sh
+python scripts/measure_agent_thresholds.py                    # NIDS_REFERENCE_LOG, current model
+python scripts/measure_agent_thresholds.py --logs a.log b.log --model-db data/nids.db
+```
+
+It prints the `iso_score` percentiles (p50/p90/p95/p99), the leftover count for
+each candidate `NIDS_AGENT_ISO_CUT` (0.6 to 0.8), the cluster count for each
+`NIDS_AGENT_MIN_CLUSTER` (3, 5, 10), and how concentrated the distinct 2xx
+paths are (share covered by the top 25/50/100). Pick a cut that leaves few
+clean-traffic leftovers, set it in `.env`, and record the numbers next to the
+default in `nids/config.py`. It needs a trained model (exit 2 otherwise).
+
+### Choosing a model
+
+`scripts/compare_agent_models.py` makes N (default 20) synthetic `CaseReport`
+calls per model, through the same guards, and prints the schema-valid rate and
+the median and p95 latency:
+
+```sh
+python scripts/compare_agent_models.py                         # qwen3.8:latest qwen3.5:27b gemma4:26b-a4b qwen3-coder:30b
+python scripts/compare_agent_models.py --runs 10 gemma4:26b-a4b
+```
+
+Prefer the best valid-rate; break ties on latency. No comparison has been
+recorded here yet: run it against your server and note the result. A one-case
+smoke test of whatever `NIDS_AGENT_MODEL` names is
+`NIDS_TEST_OLLAMA=1 python -m pytest tests/test_agent_live.py` (synthetic data
+only; skipped otherwise).
+
 ## Tests
 
-Everything on this page is covered by 75 tests that need neither nginx nor
+Everything on this page is covered by 90 tests that need neither nginx nor
 root:
 
 ```sh
 python -m pytest tests/test_blocker.py tests/test_netblock.py \
     tests/test_cidr_blocking.py tests/test_cli_block.py \
-    tests/test_enforcement_health.py tests/test_report_enforcement.py -q
+    tests/test_enforcement_health.py tests/test_report_enforcement.py \
+    tests/test_reblock_storm.py tests/test_block_expiry.py -q
 ```
 
 | Suite | What it pins |
@@ -215,10 +463,45 @@ python -m pytest tests/test_blocker.py tests/test_netblock.py \
 | `test_cli_block.py` | `block --cidr` writes the rule and exits non-zero on a refusal. |
 | `test_enforcement_health.py` | Every reload outcome is recorded — including the no-op taken when nginx is absent, since "could not enforce" is exactly the state that needs to be visible. |
 | `test_report_enforcement.py` | A failing reload shows up as `NOT ENFORCED` in `report`. |
+| `test_reblock_storm.py` | A blocked scanner reloads nginx **once**, not once per probe — nginx logs the requests it denies, so they keep reaching `watch`. Repeat hits are still counted, and still retry a reload that failed. |
+| `test_block_expiry.py` | `NIDS_BLOCK_TTL` actually expires blocks, from both `watch` and a cron-driven `detect`. Until this existed nothing called the sweep, so every TTL behaved as permanent. |
 
 The reload path is exercised by substituting `subprocess.run`, so these run
 identically on a dev box with no nginx installed. See the root
 [`../README.md`](../README.md#tests) for the full suite.
+
+### Agent tests
+
+No model server, no network and no production logs: the model is
+`tests/agent_fakes.py` and every log is synthetic in `tmp_path`.
+
+```sh
+python -m pytest tests/test_agent_*.py tests/test_learned_rules*.py \
+    tests/test_cli_rules.py tests/test_label_exceptions.py \
+    tests/test_report_agents.py tests/test_measure_script.py \
+    tests/test_compare_models_script.py -q
+```
+
+| Suite | What it pins |
+|---|---|
+| `test_agent_config.py` | Agent and reference settings, defaults, the kill-switch spellings. |
+| `test_agent_store.py` | The agent tables: cases, learned rules and their status transitions, proposals, label exceptions, the run lock. |
+| `test_learned_rules.py` | RE2 rule loading, matching and the version-based refresh. |
+| `test_learned_rules_enforcement.py` | Shadow rules change no verdict; an enforced rule blocks the first request as `learned:<id>`; the allowlist and the kill switch beat it; `watch` picks up a promotion without going idle. |
+| `test_cli_rules.py` | `rule` / `case` / `proposal` commands, including that `proposal accept` never writes `.env`. |
+| `test_agent_checks.py` | The rule gates, failing closed: bad RE2, a reference match, low coverage, a common site page, a missing reference log. |
+| `test_agent_hostile.py` | Attacker-controlled text is escaped inside data blocks and cannot close one. |
+| `test_agent_llm.py` | All three guards: tracing env refused, private endpoint allowlist, `:cloud` / `remote_host` / missing `tools` refusal, redirects and proxies off, retry and timeout handling. |
+| `test_agent_memory.py` | Memory namespaces are written only from the sources the design allows. |
+| `test_agent_cluster.py` | Leftover selection and deterministic clustering. |
+| `test_agent_investigator.py`, `test_agent_proposer.py`, `test_agent_feedback.py` | The three stages against a fake model, including invalid output, timeouts and retries. |
+| `test_agent_runner.py` | One `agent` pass: guards, lock, isolated stages, summary and exit codes. |
+| `test_report_agents.py` | The `[agents]` and `[reference logs]` sections of `report`. |
+| `test_label_exceptions.py` | An accepted label exception relabels rows at the next `train`. |
+| `test_agent_e2e.py` | Two full scenarios through the CLI with a fake model: a novel probe class becomes an enforced `learned:<id>` rule only via approve, shadow and promote; a blocked poller becomes benign after verdict, accept and retrain. |
+| `test_measure_script.py` | `scripts/measure_agent_thresholds.py` prints aggregates only (no path, IP or user agent) and exits 2 without a model. |
+| `test_compare_models_script.py` | The pure helpers of `scripts/compare_agent_models.py`. |
+| `test_agent_live.py` | Optional smoke test against a real server; skipped unless `NIDS_TEST_OLLAMA=1`. |
 
 ## Out of scope (here)
 

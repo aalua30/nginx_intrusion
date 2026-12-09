@@ -81,6 +81,7 @@ def auto_label(
     features: pd.DataFrame,
     rate_min_count: int | None = None,
     recon_min_paths: int | None = None,
+    benign_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Return a 0/1 label array (one per row of ``features``).
 
@@ -97,6 +98,9 @@ def auto_label(
     self-correcting. A UA-less client or an unfamiliar extension that gets a
     *200* is telling us our assumptions are wrong (a health-checker, a section
     of the site the training log never covered) -- not that it is an attacker.
+
+    ``benign_mask`` (bool per row) marks rows an operator declared benign via an
+    accepted label exception; they are forced to 0 (``labels & ~benign_mask``).
     """
     if len(features) == 0:
         return np.zeros(0, dtype=int)
@@ -129,6 +133,9 @@ def auto_label(
     # fraction at 0.494 against a 0.5 threshold, which is far too fragile.
     path_walk = features["distinct_4xx_paths_recon"].to_numpy() >= recon_min_paths
 
-    return (
+    labels = (
         signature_hit | error_burst | anonymous_probe | foreign_tech_probe | path_walk
-    ).astype(int)
+    )
+    if benign_mask is not None:
+        labels = labels & ~np.asarray(benign_mask, dtype=bool)
+    return labels.astype(int)

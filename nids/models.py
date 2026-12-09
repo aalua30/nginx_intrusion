@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections import Counter
 from dataclasses import dataclass
@@ -30,9 +31,12 @@ from .config import CONFIG, Config
 from .dbscan import DBScanDetector, fit_dbscan
 from .features import FEATURE_NAMES, build_features
 from .labeler import auto_label
+from .learned_rules import MAX_MATCH_CHARS, compile_re2, field_text
 from .parser import LogEntry
 from .sessions import RECON_FEATURE_NAMES, recon_features, sessionize
 from .store import Store
+
+log = logging.getLogger(__name__)
 
 
 def learn_site_extensions(
@@ -103,6 +107,31 @@ class Models:
         return joblib.load(path)
 
 
+def _label_exception_mask(
+    entries: Sequence[LogEntry], store: Store | None
+) -> tuple[np.ndarray | None, dict | None]:
+    """Boolean mask of rows matched by an accepted label exception (RE2, the
+    same engine and truncation as the proposal gate). A pattern that does not
+    compile is skipped with a warning."""
+    if store is None:
+        return None, None
+    rows = store.label_exceptions()
+    if not rows:
+        return None, None
+    mask = np.zeros(len(entries), dtype=bool)
+    for row in rows:
+        try:
+            rx = compile_re2(row["pattern"])
+        except Exception as exc:  # noqa: BLE001 - a bad exception must not stop training
+            log.warning("label exception %s skipped: pattern %r does not compile: %s",
+                        row["id"], row["pattern"], exc)
+            continue
+        for i, e in enumerate(entries):
+            if not mask[i] and rx.search(field_text(e, row["field"])[:MAX_MATCH_CHARS]):
+                mask[i] = True
+    return mask, {"rules": len(rows), "rows_relabelled": 0}
+
+
 def train_models(
     entries: Sequence[LogEntry], config: Config | None = None, store: Store | None = None
 ) -> tuple[Models, dict]:
@@ -112,13 +141,20 @@ def train_models(
     # is computed against it, so the order matters.
     site_extensions = learn_site_extensions(entries, config)
     X = build_features(entries, site_extensions=site_extensions)
-    y = auto_label(X)
+    benign_mask, le_metrics = _label_exception_mask(entries, store)
+    y = auto_label(X, benign_mask=benign_mask)
+    if le_metrics is not None:
+        # Rows the heuristics would have labelled malicious but an operator
+        # exception turned benign.
+        le_metrics["rows_relabelled"] = int((auto_label(X) & benign_mask).sum())
 
     metrics: dict = {
         "n_samples": int(len(X)),
         "n_attacks": int(y.sum()),
         "site_extensions": list(site_extensions),
     }
+    if le_metrics is not None:
+        metrics["label_exceptions"] = le_metrics
 
     rf = RandomForestClassifier(
         n_estimators=200, max_depth=None, class_weight="balanced",

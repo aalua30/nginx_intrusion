@@ -19,6 +19,7 @@ from .config import CONFIG, Config
 from .features import build_features
 from .geoip import UNKNOWN, GeoIP
 from .labeler import high_confidence_probe
+from .learned_rules import LearnedRuleSet
 from .models import Models, RateDetector
 from .parser import LogEntry
 from .sessions import (
@@ -44,6 +45,9 @@ class DetectionResult:
     behavior_score: float = 0.0
     behavior_reason: str = ""
     country: str = UNKNOWN
+    # Comma-separated ids of shadow rules that matched. Recorded only; a shadow
+    # rule never reaches _decide.
+    shadow_rules: str = ""
 
 
 class Detector:
@@ -55,6 +59,7 @@ class Detector:
         rate_detector: RateDetector | None = None,
         behavior: BehaviorModel | None = None,
         geoip: GeoIP | None = None,
+        learned: LearnedRuleSet | None = None,
     ):
         self.models = models
         self.store = store
@@ -63,6 +68,7 @@ class Detector:
         # Optional observe-only behavioral model + country enrichment.
         self.behavior = behavior
         self.geoip = geoip or GeoIP(self.config)
+        self.learned = learned if learned is not None else LearnedRuleSet.empty()
         # Open per-IP sessions for the streaming path (see evaluate_stream).
         self.live_sessions = LiveSessionTracker(self.config.session_gap_seconds)
 
@@ -77,6 +83,7 @@ class Detector:
         rate: float,
         dbscan_noise: bool = False,
         signature_hit: bool = False,
+        learned_hits: Sequence[int] = (),
     ) -> tuple[int, str]:
         """Block on an unambiguous signature, or when RF or the rate detector
         fires; the two unsupervised density detectors may only corroborate,
@@ -105,12 +112,20 @@ class Detector:
 
         ``dbscan_noise`` defaults to False so a model bundle trained before the
         detector existed produces exactly the pre-DBSCAN verdict.
+
+        ``learned_hits`` are the ids of enforced learned rules that matched.
+        An enforced rule is a human-promoted signature, held to the same
+        standing as ``signature_hit``: it blocks on its own and counts as an
+        independent signal, so iso and dbscan may corroborate it. Shadow rules
+        never arrive here. The allowlist is still checked first.
         """
         if self._allowlisted(ip):
             return 0, "allowlisted"
         reasons = []
         if signature_hit:
             reasons.append("signature")
+        for rule_id in learned_hits:
+            reasons.append(f"learned:{rule_id}")
         if rf >= self.config.rf_threshold:
             reasons.append("rf")
         if self.rate.is_anomalous(rate):
@@ -121,6 +136,10 @@ class Detector:
         if iso_outlier and reasons:
             reasons.append("iso")
         return (1 if reasons else 0), ",".join(reasons)
+
+    def refresh_learned(self) -> bool:
+        """Reload learned rules if the store's rules version changed."""
+        return self.learned.refresh(self.store)
 
     def _needs_live_session(self) -> bool:
         """True when any consumer needs this IP's open session this request.
@@ -198,15 +217,18 @@ class Detector:
 
         results = []
         for i, e in enumerate(entries):
+            enforced, shadow = self.learned.match(e)
             verdict, reason = self._decide(
                 e.ip, float(rf_scores[i]), bool(iso_flags[i]), float(rate_scores[i]),
                 dbscan_noise=bool(db_flags[i]), signature_hit=bool(sig_flags[i]),
+                learned_hits=enforced,
             )
             results.append(DetectionResult(
                 entry=e, rf_score=float(rf_scores[i]), iso_score=float(iso_scores[i]),
                 rate_score=float(rate_scores[i]), verdict=verdict, reason=reason,
                 dbscan_score=float(db_scores[i]),
                 country=self.geoip.country(e.ip),
+                shadow_rules=",".join(str(x) for x in shadow),
             ))
 
         self._attach_behavior(entries, results)
@@ -296,9 +318,11 @@ class Detector:
             dbscan_score = max(dbscan_score, float(ip_model.score(recon_X)[0]))
             dbscan_flag = dbscan_flag or bool(ip_model.is_noise(recon_X)[0])
 
+        enforced, shadow = self.learned.match(entry)
         verdict, reason = self._decide(
             entry.ip, rf, iso_flag, rate, dbscan_noise=dbscan_flag,
             signature_hit=bool(high_confidence_probe(last)[0]),
+            learned_hits=enforced,
         )
 
         # Observe-only behavioral score over this IP's *open session*. The
@@ -328,4 +352,5 @@ class Detector:
             verdict=verdict, reason=reason, dbscan_score=dbscan_score,
             country=self.geoip.country(entry.ip),
             behavior_score=behavior_score, behavior_reason=behavior_reason,
+            shadow_rules=",".join(str(x) for x in shadow),
         )

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 
+from .agents.checks import ReferenceUnavailable
 from .config import CONFIG, Config
+from .parser import parse_line
+from .proposals_view import proposal_summary, safe_text as _safe
 from .store import Store
 from .tailer import humanize
 
@@ -25,6 +29,66 @@ def _seconds_since(iso_ts: str | None) -> float | None:
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
     return (datetime.now(timezone.utc) - when).total_seconds()
+
+
+def _last_nonempty_line(path: Path) -> str | None:
+    """Final non-empty line of a file, found by reading backwards from the end."""
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        pos = fh.tell()
+        buf = b""
+        while pos > 0:
+            step = min(8192, pos)
+            pos -= step
+            fh.seek(pos)
+            buf = fh.read(step) + buf
+            lines = [ln for ln in buf.splitlines() if ln.strip()]
+            # Two lines (or the whole file) means the last one is complete.
+            if len(lines) >= 2 or pos == 0:
+                return lines[-1].decode("utf-8", errors="replace") if lines else None
+    return None
+
+
+def _newest_reference_ts(paths) -> datetime:
+    """Newest request time across the reference logs, from each file's last line."""
+    if not paths:
+        raise ReferenceUnavailable("no reference logs configured")
+    newest = None
+    for p in paths:
+        p = Path(p)
+        if not p.is_file():
+            raise ReferenceUnavailable(f"reference log missing: {p}")
+        try:
+            line = _last_nonempty_line(p)
+        except OSError as exc:
+            raise ReferenceUnavailable(f"reference log unreadable: {p}: {exc}") from exc
+        entry = parse_line(line) if line else None
+        if entry is None:
+            raise ReferenceUnavailable(f"reference log has no parsable last line: {p}")
+        ts = entry.ts if entry.ts.tzinfo else entry.ts.replace(tzinfo=timezone.utc)
+        newest = ts if newest is None or ts > newest else newest
+    return newest
+
+
+def _enforced_hits(store: Store, rule_id: int) -> int:
+    """Detections whose reason carries ``learned:<id>`` as an exact token."""
+    token = f"learned:{rule_id}"
+    rows = store.conn.execute(
+        "SELECT reason FROM detections WHERE reason LIKE ?", (f"%{token}%",)
+    )
+    return sum(
+        1 for r in rows if token in [t.strip() for t in (r["reason"] or "").split(",")]
+    )
+
+
+def compact_summary(summ: dict) -> str:
+    """One-line form of a run summary (corpus_error is reported separately)."""
+    parts = []
+    for k, v in summ.items():
+        if isinstance(v, dict):
+            v = ",".join(f"{a}={b}" for a, b in v.items() if a != "corpus_error")
+        parts.append(f"{k}={v}")
+    return "; ".join(parts)
 
 
 def build_report(store: Store, config: Config | None = None) -> str:
@@ -137,6 +201,99 @@ def build_report(store: Store, config: Config | None = None) -> str:
                    f"({failures} failed since the last success)")
         out.append(f"    {last['detail']}")
         out.append("    Blocklist rules are written but nginx has not applied them.")
+
+    # --- Investigator cases ---
+    out.append("\n[cases]")
+    cases = store.list_cases()
+    awaiting = [c for c in cases if c["verdict"] is None]
+    failed = [c for c in cases if c["agent_status"] != "ok"]
+    out.append(f"  {len(awaiting)} awaiting a verdict")
+    for c in awaiting[:10]:
+        try:
+            rep = json.loads(c["report_json"]) if c["report_json"] else {}
+        except ValueError:
+            rep = {}
+        flag = (" likely_false_positive"
+                if "likely_false_positive" in rep.get("suggested_followups", []) else "")
+        out.append(f"  #{c['id']} {_safe(c['target'])} {_safe(rep.get('classification', '-'))} "
+                   f"confidence={_safe(rep.get('confidence', '-'))}{flag}")
+    if failed:
+        out.append("  agent did not produce a report:")
+        for c in failed[:10]:
+            out.append(f"  #{c['id']} {_safe(c['target'])} status={_safe(c['agent_status'])}")
+
+    # --- Agent run ---
+    out.append("\n[agents]")
+    last_run = store.get_state("last_run")
+    if not last_run:
+        out.append("  never run")
+    else:
+        try:
+            summ = json.loads(store.get_state("last_run_summary", "{}") or "{}")
+        except ValueError:
+            summ = {}
+        compact = compact_summary(summ)
+        out.append(f"  last run {_safe(last_run)}: {_safe(compact)}")
+        for k, v in summ.items():
+            if isinstance(v, dict):
+                if v.get("corpus_error"):
+                    out.append(f"  {_safe(k)}: corpus_error: {_safe(v['corpus_error'])}")
+                if v.get("deferred"):
+                    out.append(f"  {_safe(k)}: deferred {_safe(v['deferred'])}")
+    for stage in ("investigate", "propose", "feedback"):
+        err = store.get_state(f"last_error_{stage}")
+        if err:
+            out.append(f"  last_error_{stage}: {_safe(err)}")
+
+    # --- Learned rules ---
+    out.append("\n[learned rules]")
+
+    def _rule_text(r) -> str:
+        return f"#{r['id']} {_safe(r['field'])}: {_safe(r['pattern'])} - {_safe(r['description'])}"
+
+    proposed = store.learned_rules(["proposed"])
+    if not config.learned_rules_enabled:
+        # Proposals still wait for a human decision; list them, but say they
+        # would not run.
+        out.append("  (learned rules disabled — not evaluated by watch/detect)")
+        for r in proposed:
+            out.append(f"  PENDING  {_rule_text(r)}")
+    else:
+        shadow = store.learned_rules(["shadow"])
+        enforced = store.learned_rules(["enforced"])
+        if not (proposed or shadow or enforced):
+            out.append("  (none)")
+        for r in proposed:
+            out.append(f"  PENDING  {_rule_text(r)}")
+        for r in shadow:
+            st = store.shadow_stats(r["id"])
+            out.append(f"  SHADOW   {_rule_text(r)} "
+                       f"matches={st['matches']} ips={st['distinct_ips']}")
+        for r in enforced:
+            out.append(f"  ENFORCED {_rule_text(r)} "
+                       f"hits={_enforced_hits(store, r['id'])}")
+
+    # --- Proposals ---
+    out.append("\n[proposals]")
+    pending = store.list_proposals(pending_only=True)
+    out.append(f"  {len(pending)} pending")
+    for r in pending[:10]:
+        summary = proposal_summary(r)
+        out.append(f"  #{r['id']} {_safe(r['kind'])}: {_safe(summary)}")
+
+    # --- Reference logs ---
+    out.append("\n[reference logs]")
+    try:
+        newest = _newest_reference_ts(config.reference_logs)
+    except ReferenceUnavailable as exc:
+        out.append(f"  UNAVAILABLE - {exc}")
+    else:
+        age_days = (datetime.now(timezone.utc) - newest).days
+        if age_days > config.reference_max_age_days:
+            out.append(f"  STALE - newest clean reference request is {age_days} days old")
+        else:
+            out.append(f"  OK - newest clean reference request {newest.isoformat()} "
+                       f"({age_days} days old)")
 
     out.append("")
     return "\n".join(out)

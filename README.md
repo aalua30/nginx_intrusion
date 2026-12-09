@@ -30,6 +30,22 @@ MaxMind database) is added as a feature and shown in reports. This detector is
 logged no-op when nginx isn't installed, so the same code runs on this dev PC and
 on a live server.
 
+## Agents (optional, offline)
+
+Three LLM agents, run on demand by `python nids.py agent` against a
+**self-hosted Ollama** (nothing leaves the organization; tracing env, endpoint and model are
+guarded, `:cloud` models are refused), review what the detector did: one writes
+a `CaseReport` for each new block, one proposes a regex rule for clusters of
+suspicious requests that were *not* blocked, and one turns your false-positive
+verdicts into site facts and proposals. They never run inside `watch` or
+`detect`, never edit `.env`, the blocklist or nginx, and a proposed rule must
+pass deterministic checks against known-clean logs and then your
+`rule approve` -> shadow -> `rule promote` before it can block anything
+(`NIDS_LEARNED_RULES=off` disables learned rules). Learned rules use RE2
+(`google-re2`, now a requirement). Setup, review workflow, systemd/cron units
+and the threshold-measurement and model-comparison scripts:
+[`nginx/README.md`](nginx/README.md#agents).
+
 ## Install
 
 ```sh
@@ -127,7 +143,7 @@ one operator-facing "does this box need sudo for nginx" toggle, and both
 ## Tests
 
 ```sh
-python -m pytest -q          # 315 tests
+python -m pytest -q          # 628 tests (604 pass, 24 skip)
 ```
 
 The 19 mTLS tests that need MySQL **skip** rather than fail when no local
@@ -139,8 +155,12 @@ not mocked.
 Two subsets are documented next to the thing they protect, and can be run on
 their own:
 
-* **[Enforcement](nginx/README.md#tests)** — 75 tests over the blocklist,
-  subnet guards and reload path. None need nginx or root.
+* **[Enforcement](nginx/README.md#tests)** — 90 tests over the blocklist,
+  subnet guards, reload path and block expiry. None need nginx or root.
+* **[Agents](nginx/README.md#agent-tests)** — the agent layer, learned rules
+  and the two end-to-end scenarios, all against a fake model; no network.
+  `tests/test_agent_live.py` is an optional real-server smoke test, skipped
+  unless `NIDS_TEST_OLLAMA=1`.
 * **[mTLS](mtls/README.md#tests)** — 32 tests over the CA, certificate
   lifecycle and OCSP responder; 19 need MariaDB.
 
