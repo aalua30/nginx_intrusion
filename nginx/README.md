@@ -371,7 +371,22 @@ python nids.py proposal accept 5               # label exception: applied at nex
 A rule only reaches `proposed` after the deterministic gates pass: valid RE2,
 no match in the reference logs, covers the cluster, matches no common site
 page, and is not already covered by a built-in signature or another rule.
-Otherwise it is stored as `gate_failed` and never shown for approval. An
+Otherwise it is stored as `gate_failed` and never shown for approval.
+
+You can write a rule yourself, for example for a new CVE, with `rule add`. It
+goes through the same gates, with your `--example` texts standing in for the
+cluster, and lands as `proposed`, so it still needs `rule approve`:
+
+```sh
+python nids.py rule add --field path --pattern '(?i)::\$data' \
+  --description 'IIS alternate data stream' --example '/admin/report.aspx::$DATA'
+```
+
+From Git Bash on Windows, prefix the command with `MSYS_NO_PATHCONV=1`.
+Otherwise arguments that start with `/` are rewritten to Windows paths and the
+coverage gate fails.
+
+An
 enforced rule blocks like a built-in signature (reason `learned:<id>`); the
 allowlist is still checked first. `proposal accept` for an allowlist or site
 extension **prints the `.env` line to add and never edits `.env`**; restart
@@ -437,11 +452,63 @@ python scripts/compare_agent_models.py                         # qwen3.8:latest 
 python scripts/compare_agent_models.py --runs 10 gemma4:26b-a4b
 ```
 
-Prefer the best valid-rate; break ties on latency. No comparison has been
-recorded here yet: run it against your server and note the result. A one-case
+Prefer the best valid-rate; break ties on latency.
+
+Recorded 2026-12-10 against the site's Ollama server, which runs on CPU only
+(`size_vram: 0` in `/api/ps`):
+
+| Model | Calls | Valid | Median | p95 |
+|---|---|---|---|---|
+| `gemma4:26b-a4b` | 20 | 100% | 87.5 s | 98.8 s |
+
+The dense 27B models (`qwen3.5:27b`, and `qwen3.8:latest`, which is 27.3B) took
+several minutes per call on that server and were stopped unmeasured.
+`gemma4:26b-a4b` is the chosen `NIDS_AGENT_MODEL`. At ~90 s per call, a full run
+at the default caps (20 cases + 5 clusters) takes ~37 minutes, longer than the
+15-minute timer above. Either lower the caps (for example
+`NIDS_AGENT_MAX_CASES=6`, `NIDS_AGENT_MAX_CLUSTERS=3`) or run the timer hourly.
+
+A one-case
 smoke test of whatever `NIDS_AGENT_MODEL` names is
 `NIDS_TEST_OLLAMA=1 python -m pytest tests/test_agent_live.py` (synthetic data
 only; skipped otherwise).
+
+### Hunting for a new CVE
+
+Two scripts check the logs for the request shapes of a path-equivalence
+access bypass (written for CVE-2026-105519 in IIS, whose exact trigger is
+unpublished). Both print counts only, never a path, address or log line, so
+the output is safe to paste:
+
+```sh
+python scripts/hunt_path_equivalence.py logs/access.log-20261211
+python scripts/hunt_variant_spelling.py logs/access.log-2026121* \
+    --baseline logs/access.log-20261205 logs/access.log-20261206 logs/access.log-20261207
+```
+
+`hunt_path_equivalence.py` counts `::$DATA`, 8.3 short names, back-slashes,
+`//`, dot segments, trailing dots or spaces, `;` and encoded or double-encoded
+`%2e`/`%5c`/`%20` per response status. `hunt_variant_spelling.py` counts a
+client that is redirected or refused on a page and then gets a 200 on another
+spelling of it. `case_only` pairs on pages the baseline also served are
+routine; `other` pairs, or pages never served in the baseline, are worth
+reading by hand.
+
+The same forms are available as a learned rule, to run in shadow mode:
+
+```sh
+python nids.py rule add --field path \
+  --pattern '(?i)(::\$data|~[0-9]|\\|//|/\.(/|$)|[^/.][. ]+(/|$)|;|%(2e|2f|5c))' \
+  --description 'IIS path-equivalence forms (CVE-2026-105519)' \
+  --example '/admin/report.aspx::$DATA' --example '/ADMIN~1/report.aspx' \
+  --example '/admin\report.aspx' --example '//admin/report.aspx' \
+  --example '/admin/./report.aspx' --example '/admin./report.aspx' \
+  --example '/admin /report.aspx' --example '/admin;/report.aspx' \
+  --example '/admin/%2e/report.aspx'
+python nids.py rule approve <id>    # shadow: records matches, blocks nothing
+```
+
+On the site's logs from 5–11 Dec 2026 it matched no request at all.
 
 ## Tests
 
@@ -479,7 +546,7 @@ No model server, no network and no production logs: the model is
 python -m pytest tests/test_agent_*.py tests/test_learned_rules*.py \
     tests/test_cli_rules.py tests/test_label_exceptions.py \
     tests/test_report_agents.py tests/test_measure_script.py \
-    tests/test_compare_models_script.py -q
+    tests/test_compare_models_script.py tests/test_hunt_scripts.py -q
 ```
 
 | Suite | What it pins |
@@ -488,7 +555,7 @@ python -m pytest tests/test_agent_*.py tests/test_learned_rules*.py \
 | `test_agent_store.py` | The agent tables: cases, learned rules and their status transitions, proposals, label exceptions, the run lock. |
 | `test_learned_rules.py` | RE2 rule loading, matching and the version-based refresh. |
 | `test_learned_rules_enforcement.py` | Shadow rules change no verdict; an enforced rule blocks the first request as `learned:<id>`; the allowlist and the kill switch beat it; `watch` picks up a promotion without going idle. |
-| `test_cli_rules.py` | `rule` / `case` / `proposal` commands, including that `proposal accept` never writes `.env`. |
+| `test_cli_rules.py` | `rule` / `case` / `proposal` commands, including that `proposal accept` never writes `.env` and that `rule add` runs the gates and lands as `proposed` (or `gate_failed`), never shadow. |
 | `test_agent_checks.py` | The rule gates, failing closed: bad RE2, a reference match, low coverage, a common site page, a missing reference log. |
 | `test_agent_hostile.py` | Attacker-controlled text is escaped inside data blocks and cannot close one. |
 | `test_agent_llm.py` | All three guards: tracing env refused, private endpoint allowlist, `:cloud` / `remote_host` / missing `tools` refusal, redirects and proxies off, retry and timeout handling. |
@@ -501,6 +568,7 @@ python -m pytest tests/test_agent_*.py tests/test_learned_rules*.py \
 | `test_agent_e2e.py` | Two full scenarios through the CLI with a fake model: a novel probe class becomes an enforced `learned:<id>` rule only via approve, shadow and promote; a blocked poller becomes benign after verdict, accept and retrain. |
 | `test_measure_script.py` | `scripts/measure_agent_thresholds.py` prints aggregates only (no path, IP or user agent) and exits 2 without a model. |
 | `test_compare_models_script.py` | The pure helpers of `scripts/compare_agent_models.py`. |
+| `test_hunt_scripts.py` | `scripts/hunt_path_equivalence.py` and `scripts/hunt_variant_spelling.py` count the right forms and pairs, print no path, IP or user agent, and exit 2 on a missing log. |
 | `test_agent_live.py` | Optional smoke test against a real server; skipped unless `NIDS_TEST_OLLAMA=1`. |
 
 ## Out of scope (here)

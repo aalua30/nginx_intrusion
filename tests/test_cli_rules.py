@@ -12,9 +12,20 @@ import pytest
 from nids.store import Store
 
 
+CLEAN_PATHS = ["/index.aspx", "/about", "/Config.aspx", "/img/logo.png"]
+
+
+def _log_line(path, status=200):
+    return (f'10.0.0.1 - - [05/Dec/2026:10:00:00 +0000] "GET {path} HTTP/1.1" '
+            f'{status} 100 "-" "Mozilla/5.0"\n')
+
+
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
+    reference = tmp_path / "clean.log"
+    reference.write_text("".join(_log_line(p) for p in CLEAN_PATHS * 3))
     for var, value in {
+        "NIDS_REFERENCE_LOG": reference,
         "NIDS_DATA_DIR": tmp_path,
         "NIDS_DB_PATH": tmp_path / "nids.db",
         "NIDS_MODEL_DIR": tmp_path / "models",
@@ -166,3 +177,62 @@ def test_promote_escapes_model_strings(cli, capsys):
         assert "evil" + chr(92) + "x1b[31m" in out.out
     finally:
         store.close()
+
+
+# ------------------------------------------------------------- rule add
+IIS_PATTERN = r"(?i)(::\$data|~[0-9]|\\)"
+IIS_EXAMPLES = ["/admin/report.aspx::$DATA", "/ADMIN~1/report.aspx", "/admin\\report.aspx"]
+
+
+def _add_argv(pattern, examples, field="path", description="iis path equivalence"):
+    argv = ["rule", "add", "--field", field, "--pattern", pattern,
+            "--description", description]
+    for e in examples:
+        argv += ["--example", e]
+    return argv
+
+
+def test_rule_add_runs_gate_and_stores_proposed(cli, capsys):
+    import json
+
+    module, config = cli
+    assert module.main(_add_argv(IIS_PATTERN, IIS_EXAMPLES)) == 0
+    store = Store(config)
+    rows = store.learned_rules(["proposed"])
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["field"], row["pattern"]) == ("path", IIS_PATTERN)
+    assert row["description"] == "iis path equivalence"
+    report = json.loads(row["check_report"])
+    assert report["stats"]["reference_matches"] == 0
+    assert report["stats"]["coverage"] == 1.0
+    # An operator-authored rule still waits for an explicit approve.
+    assert not store.learned_rules(["shadow", "enforced"])
+    assert f"rule approve {row['id']}" in capsys.readouterr().out
+
+
+def test_rule_add_gate_failure_is_stored_and_exits_1(cli, capsys):
+    module, config = cli
+    # Matches the site's own clean Config.aspx page.
+    assert module.main(_add_argv(r"(?i)config\.aspx", ["/x/Config.aspx"])) == 1
+    rows = Store(config).learned_rules(["gate_failed"])
+    assert len(rows) == 1
+    err = capsys.readouterr().err
+    assert "known-clean" in err
+
+
+def test_rule_add_requires_an_example(cli):
+    module, _ = cli
+    with pytest.raises(SystemExit):
+        module.main(_add_argv(IIS_PATTERN, []))
+
+
+def test_rule_add_reference_unavailable_stores_nothing(cli, capsys, tmp_path, monkeypatch):
+    module, config = cli
+    monkeypatch.setattr(config, "reference_logs", (tmp_path / "missing.log",))
+    assert module.main(_add_argv(IIS_PATTERN, IIS_EXAMPLES)) == 1
+    assert not Store(config).learned_rules(_ALL)
+    assert "reference" in capsys.readouterr().err
+
+
+_ALL = ("proposed", "gate_failed", "shadow", "enforced", "retired", "rejected")

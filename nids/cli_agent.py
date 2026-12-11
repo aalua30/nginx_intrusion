@@ -7,6 +7,7 @@ import logging
 import sys
 
 from nids import config as _config
+from nids.learned_rules import FIELDS
 from nids.proposals_view import (
     allowlist_env_line, current_site_extensions, proposal_payload, proposal_summary,
     safe_text as _safe, site_extensions_env_line)
@@ -102,6 +103,38 @@ def cmd_rule_show(args) -> int:
             except ValueError:
                 pass
         print(f"{key}: {_safe_lines(value)}")
+    return 0
+
+
+def cmd_rule_add(args) -> int:
+    """Add an operator-written rule through the same deterministic gate the
+    proposer uses. It lands as ``proposed`` (or ``gate_failed``) and still
+    needs ``rule approve`` to reach shadow; nothing is enforced from here."""
+    from nids.agents.checks import ReferenceCorpus, ReferenceUnavailable, check_rule
+
+    config = _config.CONFIG
+    try:
+        corpus = ReferenceCorpus.load(config.reference_logs)
+    except ReferenceUnavailable as exc:
+        print(f"Cannot add rule: reference corpus unavailable: {_safe(exc)}", file=sys.stderr)
+        return 1
+    store = Store(config)
+    existing = [(r["field"], r["pattern"])
+                for r in store.learned_rules(("proposed", "shadow", "enforced"))]
+    result = check_rule(args.field, args.pattern, args.example, corpus, existing, config)
+    status = "proposed" if result.passed else "gate_failed"
+    rid = store.add_learned_rule(
+        args.field, args.pattern, args.description, args.rationale, [], status,
+        {"reasons": result.reasons, "stats": result.stats}, "operator")
+    if not result.passed:
+        print(f"Rule {rid} failed the gate (stored as gate_failed):", file=sys.stderr)
+        for reason in result.reasons:
+            print(f"  - {_safe(reason)}", file=sys.stderr)
+        return 1
+    stats = result.stats
+    print(f"Rule {rid} passed the gate: reference_matches={stats['reference_matches']} "
+          f"coverage={stats['coverage']:.2f}. Stored as proposed.")
+    print(f"Next: nids.py rule approve {rid}  (puts it in shadow mode)")
     return 0
 
 
@@ -362,6 +395,15 @@ def register(sub) -> None:
     p = rsub.add_parser("show", help="show one rule in full")
     p.add_argument("id", type=int)
     p.set_defaults(func=cmd_rule_show)
+
+    p = rsub.add_parser("add", help="add an operator-written rule (gated; lands as proposed)")
+    p.add_argument("--field", required=True, choices=FIELDS)
+    p.add_argument("--pattern", required=True, help="RE2 regular expression")
+    p.add_argument("--description", required=True)
+    p.add_argument("--rationale", default="operator-written rule")
+    p.add_argument("--example", action="append", required=True,
+                   help="a request text the rule must match (repeatable)")
+    p.set_defaults(func=cmd_rule_add)
 
     for name, fn, helptext in (
         ("approve", cmd_rule_approve, "proposed -> shadow"),
