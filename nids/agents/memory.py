@@ -139,6 +139,10 @@ class LangMemFactExtractor:
 
     def extract(self, note: str) -> list[str]:
         content = trusted_block("note", [{"note": note}])
-        result = self._manager.invoke if hasattr(self._manager, "invoke") else self._manager
-        memories = result([{"role": "user", "content": content}])
+        messages = [{"role": "user", "content": content}]
+        if hasattr(self._manager, "invoke"):
+            # LangMem's MemoryManager takes a MemoryState dict, not a message list.
+            memories = self._manager.invoke({"messages": messages})
+        else:
+            memories = self._manager(messages)
         return [m.content.text for m in memories]

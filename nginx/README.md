@@ -222,6 +222,8 @@ All off by default; see [`../.env.example`](../.env.example) for the full list.
 | `NIDS_AGENT_MAX_CASES` / `_MAX_CLUSTERS` | `20` / `5` | Model calls per run, per stage |
 | `NIDS_AGENT_CALL_TIMEOUT` | `180` | Seconds per call |
 | `NIDS_AGENT_TEMPERATURE` | `0.1` | |
+| `NIDS_AGENT_NUM_CTX` | `16384` | Context window per call; Ollama's own 4096 is too small for a real case |
+| `NIDS_AGENT_THINK` | `false` | Model "thinking"; ~11x slower on a CPU-only server |
 | `NIDS_AGENT_ISO_CUT`, `_MIN_CLUSTER`, `_MIN_CLUSTER_IPS` | `0.7`, `5`, `2` | What counts as a leftover and a worthwhile cluster. **Provisional**, see [Measuring the thresholds](#measuring-the-thresholds) |
 | `NIDS_AGENT_COVERAGE`, `_CHECK_BUDGET`, `_COMMON_PAGES` | `0.8`, `30`, `50` | Rule gates: minimum cluster coverage, reference-scan time budget (s), how many top 2xx pages a rule may never match |
 | `NIDS_AGENT_MEMORY_DB` | `data/agent_memory.db` | Agent memory (separate from `nids.db`) |
@@ -463,10 +465,21 @@ Recorded 2026-12-10 against the site's Ollama server, which runs on CPU only
 
 The dense 27B models (`qwen3.5:27b`, and `qwen3.8:latest`, which is 27.3B) took
 several minutes per call on that server and were stopped unmeasured.
-`gemma4:26b-a4b` is the chosen `NIDS_AGENT_MODEL`. At ~90 s per call, a full run
-at the default caps (20 cases + 5 clusters) takes ~37 minutes, longer than the
-15-minute timer above. Either lower the caps (for example
-`NIDS_AGENT_MAX_CASES=6`, `NIDS_AGENT_MAX_CLUSTERS=3`) or run the timer hourly.
+`gemma4:26b-a4b` is the chosen `NIDS_AGENT_MODEL`.
+
+Those numbers were taken with the model's "thinking" on and Ollama's default
+4096-token context, which a live run on 2026-12-17 showed to be wrong for real
+cases. A ~3.9k-token investigation prompt left no room to answer
+(`done_reason: length`, empty output, case stored as `invalid_output`). The
+same prompt with `num_ctx` 16384 took 323 s with thinking on and 29 s with it
+off, with an equally good report. The defaults are now
+`NIDS_AGENT_NUM_CTX=16384` and `NIDS_AGENT_THINK=false`.
+
+Without thinking, expect ~30–60 s per call. The first call after a settings
+change is slower while Ollama reloads the model. A full run at the default caps
+(20 cases + 5 clusters) can still pass the 15-minute timer above. If `report`
+shows runs overlapping, lower the caps (for example `NIDS_AGENT_MAX_CASES=6`,
+`NIDS_AGENT_MAX_CLUSTERS=3`) or run the timer hourly.
 
 A one-case
 smoke test of whatever `NIDS_AGENT_MODEL` names is

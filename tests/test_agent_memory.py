@@ -178,6 +178,33 @@ def test_langmem_extractor_wraps_note_and_maps_results():
     assert "</x>" not in msg["content"]
 
 
+def test_langmem_extractor_calls_runnable_with_memory_state():
+    """LangMem's MemoryManager.invoke takes a MemoryState dict, not a message
+    list; passing the list failed with "'list' object has no attribute 'get'"."""
+    seen = []
+
+    class RunnableManager:  # same input contract as langmem's MemoryManager.invoke
+        def invoke(self, input, config=None, **kwargs):
+            input.get("max_steps")
+            seen.append(input["messages"])
+            return [SimpleNamespace(id="1", content=SimpleNamespace(text="poller is 10.0.0.5"))]
+
+    out = LangMemFactExtractor(None, manager=RunnableManager()).extract("the poller is 10.0.0.5")
+    assert out == ["poller is 10.0.0.5"]
+    assert seen[0][0]["role"] == "user"
+    assert seen[0][0]["content"].startswith("<operator-note>")
+
+
+def test_langmem_memory_manager_contract_unchanged():
+    """Pin the real library's input contract the extractor relies on."""
+    import inspect
+
+    from langmem.knowledge.extraction import MemoryManager
+
+    src = inspect.getsource(MemoryManager.invoke)
+    assert 'input["messages"]' in src
+
+
 def test_langmem_extractor_propagates_errors():
     def manager(messages):
         raise RuntimeError("boom")

@@ -201,6 +201,12 @@ class Config:
     agent_max_clusters: int = field(default_factory=lambda: _env_int("AGENT_MAX_CLUSTERS", 5))
     agent_call_timeout: int = field(default_factory=lambda: _env_int("AGENT_CALL_TIMEOUT", 180))
     agent_temperature: float = field(default_factory=lambda: _env_float("AGENT_TEMPERATURE", 0.1))
+    # Context window per call. Ollama's default (4096) truncated case prompts:
+    # a ~3.9k-token investigation left a thinking model no room to answer.
+    agent_num_ctx: int = field(default_factory=lambda: _env_int("AGENT_NUM_CTX", 16384))
+    # Model "thinking" off by default: on the CPU-only server it made a case
+    # ~11x slower (323 s vs 29 s) with no better report.
+    agent_think: bool = field(default_factory=lambda: _env_bool("NIDS_AGENT_THINK", False))
     # Provisional thresholds; re-measured against real traffic later.
     agent_iso_cut: float = field(default_factory=lambda: _env_float("AGENT_ISO_CUT", 0.7))
     agent_min_cluster: int = field(default_factory=lambda: _env_int("AGENT_MIN_CLUSTER", 5))

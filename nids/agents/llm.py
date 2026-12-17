@@ -214,6 +214,8 @@ class OllamaStructuredLLM:
             base_url=config.agent_ollama_url,
             model=config.agent_model,
             temperature=config.agent_temperature,
+            num_ctx=config.agent_num_ctx,
+            reasoning=config.agent_think,
             # No env/registry proxy and no redirects: log-bearing POSTs go only to
             # the vetted URL.
             client_kwargs={

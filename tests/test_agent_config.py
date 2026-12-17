@@ -10,7 +10,8 @@ import pytest
 _AGENT_VARS = (
     "NIDS_AGENT_ENABLED", "NIDS_LEARNED_RULES", "NIDS_AGENT_OLLAMA_URL",
     "NIDS_AGENT_MODEL", "NIDS_AGENT_MAX_CASES", "NIDS_AGENT_MAX_CLUSTERS",
-    "NIDS_AGENT_CALL_TIMEOUT", "NIDS_AGENT_TEMPERATURE", "NIDS_AGENT_ISO_CUT",
+    "NIDS_AGENT_CALL_TIMEOUT", "NIDS_AGENT_TEMPERATURE", "NIDS_AGENT_NUM_CTX",
+    "NIDS_AGENT_THINK", "NIDS_AGENT_ISO_CUT",
     "NIDS_AGENT_MIN_CLUSTER", "NIDS_AGENT_MIN_CLUSTER_IPS", "NIDS_AGENT_COVERAGE",
     "NIDS_AGENT_CHECK_BUDGET", "NIDS_AGENT_COMMON_PAGES", "NIDS_AGENT_MEMORY_DB",
     "NIDS_REFERENCE_LOG", "NIDS_REFERENCE_MAX_AGE_DAYS",
@@ -43,6 +44,8 @@ def test_agent_defaults(cfgmod):
     assert cfg.agent_max_clusters == 5
     assert cfg.agent_call_timeout == 180
     assert cfg.agent_temperature == 0.1
+    assert cfg.agent_num_ctx == 16384
+    assert cfg.agent_think is False
     assert cfg.agent_iso_cut == 0.7
     assert cfg.agent_min_cluster == 5
     assert cfg.agent_min_cluster_ips == 2
@@ -73,3 +76,11 @@ def test_learned_rules_kill_switch(cfgmod, monkeypatch):
 def test_agent_enabled_opt_in(cfgmod, monkeypatch):
     monkeypatch.setenv("NIDS_AGENT_ENABLED", "true")
     assert cfgmod.Config().agent_enabled is True
+
+
+def test_context_and_thinking_env(cfgmod, monkeypatch):
+    monkeypatch.setenv("NIDS_AGENT_NUM_CTX", "32768")
+    monkeypatch.setenv("NIDS_AGENT_THINK", "true")
+    cfg = cfgmod.Config()
+    assert cfg.agent_num_ctx == 32768
+    assert cfg.agent_think is True

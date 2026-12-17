@@ -390,7 +390,7 @@ def test_schema_caps():
 # ---- open_llm and OllamaStructuredLLM
 def _cfg(model="gemma4:cloud", url=URL):
     return SimpleNamespace(agent_ollama_url=url, agent_model=model, agent_temperature=0.1,
-                           agent_call_timeout=180)
+                           agent_call_timeout=180, agent_num_ctx=16384, agent_think=False)
 
 
 def _no_chat(monkeypatch):
@@ -538,6 +538,7 @@ def test_open_llm_builds_chatollama_after_guards(monkeypatch):
     o = open_llm(_cfg("qwen3.8:latest"))
     assert isinstance(o, llm.OllamaStructuredLLM)
     assert made == {"base_url": URL, "model": "qwen3.8:latest", "temperature": 0.1,
+                    "num_ctx": 16384, "reasoning": False,
                     "client_kwargs": {"timeout": 180, "trust_env": False,
                                       "follow_redirects": False}}
     assert seen["t"] == 30
@@ -551,6 +552,20 @@ def test_real_chatollama_ignores_proxy_and_redirects(monkeypatch):
         assert h.trust_env is False
         assert h.follow_redirects is False
         assert not h._mounts
+
+
+def test_real_chatollama_sets_context_window_and_thinking():
+    """Ollama's default 4096-token window let a thinking model spend the whole
+    remainder of a ~3.9k-token case prompt on thinking and return empty content
+    (done_reason=length -> invalid_output). Both are set explicitly."""
+    o = llm.OllamaStructuredLLM(_cfg("m", "http://127.0.0.1:11434"))
+    assert o.chat_model.num_ctx == 16384
+    assert o.chat_model.reasoning is False
+    cfg = _cfg("m", "http://127.0.0.1:11434")
+    cfg.agent_num_ctx, cfg.agent_think = 32768, True
+    o = llm.OllamaStructuredLLM(cfg)
+    assert o.chat_model.num_ctx == 32768
+    assert o.chat_model.reasoning is True
 
 
 def test_ollama_invoke_uses_json_schema_and_validates_dict(monkeypatch):
