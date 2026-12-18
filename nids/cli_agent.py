@@ -9,7 +9,7 @@ import sys
 from nids import config as _config
 from nids.learned_rules import FIELDS
 from nids.proposals_view import (
-    allowlist_env_line, current_site_extensions, proposal_payload, proposal_summary,
+    allowlist_env_line, case_type, current_site_extensions, proposal_payload, proposal_summary,
     safe_text as _safe, site_extensions_env_line)
 from nids.store import Store
 
@@ -219,7 +219,7 @@ def cmd_case_list(args) -> int:
         rep = _case_report(r) or {}
         print(f"{r['id']:<4} {_safe(r['target']):<20} {_safe(r['trigger']):<10} "
               f"{_safe(r['agent_status'] or '-'):<14} "
-              f"{_safe(rep.get('classification', '-')):<24} "
+              f"{_safe(case_type(rep.get('classification', '-'))):<24} "
               f"{_safe(r['verdict'] or 'open')}")
     return 0
 

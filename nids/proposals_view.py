@@ -5,9 +5,16 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import re
 import unicodedata
 
 log = logging.getLogger(__name__)
+
+
+def case_type(value) -> str:
+    """One spelling per case type: 'Vulnerability Scanning' == 'vulnerability_scanning'."""
+    text = str(value).strip().lower()
+    return re.sub(r"[\s-]+", "_", text) or "-"
 
 
 def proposal_payload(row) -> dict:

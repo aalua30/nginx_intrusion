@@ -203,9 +203,12 @@ class Store(AgentStoreMixin):
             self.conn.commit()
         return int(cur.lastrowid)
 
-    def recent_detections(self, limit: int = 20) -> list[sqlite3.Row]:
+    def recent_detections(
+        self, limit: int = 20, skip_allowlisted: bool = False
+    ) -> list[sqlite3.Row]:
+        where = " WHERE reason IS NOT 'allowlisted'" if skip_allowlisted else ""
         return list(self.conn.execute(
-            "SELECT * FROM detections ORDER BY id DESC LIMIT ?", (limit,)
+            f"SELECT * FROM detections{where} ORDER BY id DESC LIMIT ?", (limit,)
         ))
 
     def top_offenders(self, limit: int = 10) -> list[sqlite3.Row]:

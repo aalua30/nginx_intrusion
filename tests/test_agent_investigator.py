@@ -253,6 +253,16 @@ def test_case_cli_list_show_verdict(cli, capsys):
     capsys.readouterr()
 
 
+def test_case_cli_list_normalises_case_type(cli, capsys):
+    module, config = cli
+    store = Store(config)
+    cid = store.open_case("1.1.1.1", "block")
+    store.set_case_report(cid, json.dumps(_report() | {"classification": "Vulnerability Scanning"}), "ok")
+    assert module.main(["case", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "vulnerability_scanning" in out and "Vulnerability Scanning" not in out
+
+
 def test_report_cases_section_shows_open_and_failed(store, tmp_path):
     cfg = _cfg(tmp_path)
     a = store.open_case("1.1.1.1", "block")

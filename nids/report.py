@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from .agents.checks import ReferenceUnavailable
 from .config import CONFIG, Config
 from .parser import parse_line
-from .proposals_view import proposal_summary, safe_text as _safe
+from .proposals_view import case_type, proposal_summary, safe_text as _safe
 from .store import Store
 from .tailer import humanize
 
@@ -81,6 +81,32 @@ def _enforced_hits(store: Store, rule_id: int) -> int:
     )
 
 
+_DESC_MAX = 120
+
+
+def _display_ts(value, tz) -> str:
+    """An ISO timestamp shown in the report's zone; anything else unchanged.
+
+    Rows come from several writers: log times carry the site's offset, agent
+    and reload stamps are UTC. Converting the aware ones gives one zone. A
+    naive stamp (written in local time by older code) is left as it is.
+    """
+    if not value:
+        return "" if value is None else str(value)
+    try:
+        when = datetime.fromisoformat(str(value))
+    except ValueError:
+        return str(value)
+    if when.tzinfo is None:
+        return str(value)
+    return when.astimezone(tz).isoformat(timespec="seconds")
+
+
+def _short(text, limit: int = _DESC_MAX) -> str:
+    text = str(text)
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
 def compact_summary(summ: dict) -> str:
     """One-line form of a run summary (corpus_error is reported separately)."""
     parts = []
@@ -91,8 +117,15 @@ def compact_summary(summ: dict) -> str:
     return "; ".join(parts)
 
 
-def build_report(store: Store, config: Config | None = None) -> str:
+def build_report(store: Store, config: Config | None = None, tz=None) -> str:
+    """The report text. ``tz`` is the zone timestamps are shown in (default:
+    this machine's local zone)."""
     config = config or CONFIG
+    tz = tz or datetime.now().astimezone().tzinfo
+
+    def ts(value) -> str:
+        return _display_ts(value, tz)
+
     out: list[str] = []
     out.append("=" * 64)
     out.append("NIDS REPORT")
@@ -105,7 +138,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
     else:
         metrics = json.loads(row["metrics_json"] or "{}")
         rf = metrics.get("rf", {})
-        out.append(f"\n[model] trained {row['trained_at']}  "
+        out.append(f"\n[model] trained {ts(row['trained_at'])}  "
                    f"samples={metrics.get('n_samples')} attacks={metrics.get('n_attacks')}")
         if "precision" in rf:
             out.append(f"        RF  precision={rf['precision']} recall={rf['recall']} "
@@ -119,7 +152,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
     if not offenders:
         out.append("  (none)")
     for o in offenders:
-        out.append(f"  {o['ip']:<20} detections={o['detections']:<4} last={o['last_seen']}")
+        out.append(f"  {o['ip']:<20} detections={o['detections']:<4} last={ts(o['last_seen'])}")
 
     # --- Active blocklist ---
     out.append("\n[active blocklist]")
@@ -132,7 +165,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
 
     # --- Recent detections ---
     out.append("\n[recent detections]")
-    recent = store.recent_detections(15)
+    recent = store.recent_detections(15, skip_allowlisted=True)
     if not recent:
         out.append("  (none)")
     for d in recent:
@@ -173,7 +206,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
                    "(never started, or started and never saw traffic)")
     else:
         quiet_for = _seconds_since(activity["last_seen_at"])
-        last = activity["last_entry_ts"] or activity["last_seen_at"]
+        last = ts(activity["last_entry_ts"] or activity["last_seen_at"])
         if quiet_for is None:
             out.append(f"  last request seen {last}")
         elif config.stale_after_seconds and quiet_for >= config.stale_after_seconds:
@@ -194,10 +227,10 @@ def build_report(store: Store, config: Config | None = None) -> str:
         out.append("  nginx has never been reloaded by NIDS "
                    "(no blocks applied yet, or reload was never attempted)")
     elif last["ok"]:
-        out.append(f"  OK - last successful reload {last['ts']}")
+        out.append(f"  OK - last successful reload {ts(last['ts'])}")
     else:
         failures = store.failed_reloads_since_success()
-        out.append(f"  NOT ENFORCED - last reload FAILED at {last['ts']} "
+        out.append(f"  NOT ENFORCED - last reload FAILED at {ts(last['ts'])} "
                    f"({failures} failed since the last success)")
         out.append(f"    {last['detail']}")
         out.append("    Blocklist rules are written but nginx has not applied them.")
@@ -207,15 +240,20 @@ def build_report(store: Store, config: Config | None = None) -> str:
     cases = store.list_cases()
     awaiting = [c for c in cases if c["verdict"] is None]
     failed = [c for c in cases if c["agent_status"] != "ok"]
-    out.append(f"  {len(awaiting)} awaiting a verdict")
-    for c in awaiting[:10]:
+    # A case the agent never reported on is listed once, under the failures,
+    # not again here with an empty type and confidence.
+    reported = [c for c in awaiting if c["agent_status"] == "ok"]
+    unreported = len(awaiting) - len(reported)
+    note = f" ({unreported} without an agent report)" if unreported else ""
+    out.append(f"  {len(awaiting)} awaiting a verdict{note}")
+    for c in reported[:10]:
         try:
             rep = json.loads(c["report_json"]) if c["report_json"] else {}
         except ValueError:
             rep = {}
         flag = (" likely_false_positive"
                 if "likely_false_positive" in rep.get("suggested_followups", []) else "")
-        out.append(f"  #{c['id']} {_safe(c['target'])} {_safe(rep.get('classification', '-'))} "
+        out.append(f"  #{c['id']} {_safe(c['target'])} {_safe(case_type(rep.get('classification', '-')))} "
                    f"confidence={_safe(rep.get('confidence', '-'))}{flag}")
     if failed:
         out.append("  agent did not produce a report:")
@@ -233,7 +271,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
         except ValueError:
             summ = {}
         compact = compact_summary(summ)
-        out.append(f"  last run {_safe(last_run)}: {_safe(compact)}")
+        out.append(f"  last run {_safe(ts(last_run))}: {_safe(compact)}")
         for k, v in summ.items():
             if isinstance(v, dict):
                 if v.get("corpus_error"):
@@ -249,7 +287,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
     out.append("\n[learned rules]")
 
     def _rule_text(r) -> str:
-        return f"#{r['id']} {_safe(r['field'])}: {_safe(r['pattern'])} - {_safe(r['description'])}"
+        return f"#{r['id']} {_safe(r['field'])}: {_safe(r['pattern'])} - {_safe(_short(r['description']))}"
 
     proposed = store.learned_rules(["proposed"])
     if not config.learned_rules_enabled:
@@ -292,7 +330,7 @@ def build_report(store: Store, config: Config | None = None) -> str:
         if age_days > config.reference_max_age_days:
             out.append(f"  STALE - newest clean reference request is {age_days} days old")
         else:
-            out.append(f"  OK - newest clean reference request {newest.isoformat()} "
+            out.append(f"  OK - newest clean reference request {ts(newest.isoformat())} "
                        f"({age_days} days old)")
 
     out.append("")
