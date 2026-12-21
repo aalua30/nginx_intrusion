@@ -227,7 +227,7 @@ class Config:
                 e.strip()
                 for e in _env(
                     "REFERENCE_LOG",
-                    "logs/access.log-20261205,logs/access.log-20261206,logs/access.log-20261207",
+                    "logs/access.log-20261205,logs/access.log-20261206,logs/access.log-20261207,logs/access.log-20261208,logs/access.log-20261209,logs/access.log-20261210,logs/access.log-20261211",
                 ).split(",")
             )
             if p

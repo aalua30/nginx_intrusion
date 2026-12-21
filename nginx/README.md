@@ -227,7 +227,7 @@ All off by default; see [`../.env.example`](../.env.example) for the full list.
 | `NIDS_AGENT_ISO_CUT`, `_MIN_CLUSTER`, `_MIN_CLUSTER_IPS` | `0.7`, `5`, `2` | What counts as a leftover and a worthwhile cluster. **Provisional**, see [Measuring the thresholds](#measuring-the-thresholds) |
 | `NIDS_AGENT_COVERAGE`, `_CHECK_BUDGET`, `_COMMON_PAGES` | `0.8`, `30`, `50` | Rule gates: minimum cluster coverage, reference-scan time budget (s), how many top 2xx pages a rule may never match |
 | `NIDS_AGENT_MEMORY_DB` | `data/agent_memory.db` | Agent memory (separate from `nids.db`) |
-| `NIDS_REFERENCE_LOG` | the three `logs/access.log-202612xx` files | Known-clean logs a proposed rule must not match |
+| `NIDS_REFERENCE_LOG` | `logs/access.log-20261205` … `-20261211` (7 days) | Known-clean logs a proposed rule must not match |
 | `NIDS_REFERENCE_MAX_AGE_DAYS` | `30` | `report` warns when the newest clean request is older |
 | `NIDS_LEARNED_RULES` | `on` | Kill switch, see below |
 

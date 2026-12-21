@@ -55,7 +55,7 @@ def test_agent_defaults(cfgmod):
     assert cfg.agent_memory_db == root / "data" / "agent_memory.db"
     assert cfg.reference_max_age_days == 30
     assert cfg.reference_logs == tuple(
-        root / "logs" / f"access.log-2026120{d}" for d in (5, 6, 7)
+        root / "logs" / f"access.log-202612{d:02d}" for d in (5, 6, 7, 8, 9, 10, 11)
     )
 
 
