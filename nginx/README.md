@@ -523,6 +523,52 @@ python nids.py rule approve <id>    # shadow: records matches, blocks nothing
 
 On the site's logs from 5–11 Dec 2026 it matched no request at all.
 
+### NemesIIS and iis2bleed (December 2026)
+
+Two IIS CVEs from December 2026 are handled by built-in rules, in two layers.
+Neither layer is a fix. Install the 8 Dec .NET Framework and Windows updates
+and the 10 Dec IIS update.
+
+* **NemesIIS, CVE-2026-142748**: one GET request runs code in classic
+  ASP.NET. The request shape is in the URL path: encoded line separators,
+  `/.../` or `/..%20/` segments, `/(X(A))/` cookieless tokens, a `/..` just
+  before the `?`, or a path into WinSxS.
+* **iis2bleed, CVE-2026-145705**: an http.sys over-read that only works over
+  HTTP/2 or HTTP/3 straight to IIS. nginx talks HTTP/1.1 to IIS, so the
+  over-read cannot pass through nginx. Make sure IIS's own port 443 (TCP and
+  UDP) is not reachable except through nginx. What can pass through nginx is
+  the 8.3 short-name request (`WEB~1.CON`) that pulls `web.config` into the
+  cache; that is matched.
+
+**Layer 1, nginx (`nginx/iis_cves.conf`).** Answers 403 before IIS sees the
+request. NIDS blocks only after a request is in the log, which is too late for
+a one-request exploit. Include it in every `server` block that proxies to IIS,
+next to `blocklist.conf`:
+
+```nginx
+server {
+    # ...
+    include /path/to/nginx_intrusion/nginx/blocklist.conf;
+    include /path/to/nginx_intrusion/nginx/iis_cves.conf;
+}
+```
+
+```sh
+nginx -t && nginx -s reload
+```
+
+**Layer 2, NIDS (`nids/iis_cves.py`).** The same shapes, checked on the raw
+request line. A hit blocks the client IP on its own, like `signature`, and the
+reason says which shape it was: `cve:nemesiis_multidot`,
+`cve:iis_short_name` and so on. The model's features are unchanged, so no
+retrain is needed. nginx logs the requests it denied, so an IP that hits
+layer 1 is still blocked by layer 2.
+
+Every rule matched 0 of 78,707 requests in the site's logs from 17 Aug to
+17 Dec 2026. Tested against nginx 1.31.3: all 12 attack shapes in the tests
+got 403, all 15 normal requests got 200. If the site ever turns on cookieless
+sessions, remove the cookieless rule from both files.
+
 ## Tests
 
 Everything on this page is covered by 90 tests that need neither nginx nor
@@ -559,7 +605,8 @@ No model server, no network and no production logs: the model is
 python -m pytest tests/test_agent_*.py tests/test_learned_rules*.py \
     tests/test_cli_rules.py tests/test_label_exceptions.py \
     tests/test_report_agents.py tests/test_measure_script.py \
-    tests/test_compare_models_script.py tests/test_hunt_scripts.py -q
+    tests/test_compare_models_script.py tests/test_hunt_scripts.py \
+    tests/test_iis_cves.py -q
 ```
 
 | Suite | What it pins |
@@ -581,6 +628,7 @@ python -m pytest tests/test_agent_*.py tests/test_learned_rules*.py \
 | `test_agent_e2e.py` | Two full scenarios through the CLI with a fake model: a novel probe class becomes an enforced `learned:<id>` rule only via approve, shadow and promote; a blocked poller becomes benign after verdict, accept and retrain. |
 | `test_measure_script.py` | `scripts/measure_agent_thresholds.py` prints aggregates only (no path, IP or user agent) and exits 2 without a model. |
 | `test_compare_models_script.py` | The pure helpers of `scripts/compare_agent_models.py`. |
+| `test_iis_cves.py` | The NemesIIS and short-name shapes are recognised in log lines and in entries without one, normal requests are not, a hit blocks on its own in batch and stream with a `cve:` reason, the allowlist still wins, and the regexes in `nginx/iis_cves.conf` deny the same URIs and pass the same normal ones. |
 | `test_hunt_scripts.py` | `scripts/hunt_path_equivalence.py` and `scripts/hunt_variant_spelling.py` count the right forms and pairs, print no path, IP or user agent, and exit 2 on a missing log. |
 | `test_agent_live.py` | Optional smoke test against a real server; skipped unless `NIDS_TEST_OLLAMA=1`. |
 

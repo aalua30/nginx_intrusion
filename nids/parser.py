@@ -79,6 +79,15 @@ def _parse_request(request: str) -> tuple[str, str, str, str]:
     return method, path, query, protocol
 
 
+def raw_request_target(line: str) -> str | None:
+    """The request target exactly as logged (not URL-decoded), or ``None``."""
+    m = _LINE_RE.match(line.strip()) if line else None
+    if not m:
+        return None
+    parts = m.group("request").split(" ")
+    return parts[1] if len(parts) > 1 else None
+
+
 def parse_line(line: str) -> LogEntry | None:
     """Parse one log line, or return ``None`` if it does not match."""
     if not line or not line.strip():

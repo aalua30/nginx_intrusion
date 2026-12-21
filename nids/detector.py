@@ -18,6 +18,7 @@ from .behavior import BehaviorModel
 from .config import CONFIG, Config
 from .features import build_features
 from .geoip import UNKNOWN, GeoIP
+from .iis_cves import iis_cve_hit
 from .labeler import high_confidence_probe
 from .learned_rules import LearnedRuleSet
 from .models import Models, RateDetector
@@ -84,6 +85,7 @@ class Detector:
         dbscan_noise: bool = False,
         signature_hit: bool = False,
         learned_hits: Sequence[int] = (),
+        cve_hit: str | None = None,
     ) -> tuple[int, str]:
         """Block on an unambiguous signature, or when RF or the rate detector
         fires; the two unsupervised density detectors may only corroborate,
@@ -118,12 +120,18 @@ class Detector:
         standing as ``signature_hit``: it blocks on its own and counts as an
         independent signal, so iso and dbscan may corroborate it. Shadow rules
         never arrive here. The allowlist is still checked first.
+
+        ``cve_hit`` names an ``iis_cves`` family the raw request matched. It
+        has the same standing as ``signature_hit`` and is recorded as
+        ``cve:<family>`` so a block says which CVE shape it was.
         """
         if self._allowlisted(ip):
             return 0, "allowlisted"
         reasons = []
         if signature_hit:
             reasons.append("signature")
+        if cve_hit:
+            reasons.append(f"cve:{cve_hit}")
         for rule_id in learned_hits:
             reasons.append(f"learned:{rule_id}")
         if rf >= self.config.rf_threshold:
@@ -221,7 +229,7 @@ class Detector:
             verdict, reason = self._decide(
                 e.ip, float(rf_scores[i]), bool(iso_flags[i]), float(rate_scores[i]),
                 dbscan_noise=bool(db_flags[i]), signature_hit=bool(sig_flags[i]),
-                learned_hits=enforced,
+                learned_hits=enforced, cve_hit=iis_cve_hit(e),
             )
             results.append(DetectionResult(
                 entry=e, rf_score=float(rf_scores[i]), iso_score=float(iso_scores[i]),
@@ -322,7 +330,7 @@ class Detector:
         verdict, reason = self._decide(
             entry.ip, rf, iso_flag, rate, dbscan_noise=dbscan_flag,
             signature_hit=bool(high_confidence_probe(last)[0]),
-            learned_hits=enforced,
+            learned_hits=enforced, cve_hit=iis_cve_hit(entry),
         )
 
         # Observe-only behavioral score over this IP's *open session*. The
