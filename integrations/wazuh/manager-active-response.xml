@@ -1,0 +1,14 @@
+<!--
+  Optional. Shuffle runs the script by name ("!nids-block" in the Wazuh API
+  call), which needs nothing on the manager. Define this command only if you
+  prefer calling it as "nids-block" without the "!", e.g. to grant it by name.
+
+  There is deliberately NO <active-response> block: Wazuh never runs
+  nids-block on its own, only when Shuffle (or an operator) asks through the
+  API. Paste inside <ossec_config> in the manager's ossec.conf.
+-->
+<command>
+  <name>nids-block</name>
+  <executable>nids-block</executable>
+  <timeout_allowed>no</timeout_allowed>
+</command>

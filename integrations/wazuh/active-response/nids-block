@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Wazuh active response: block or unblock an IP in the NIDS WAF.
+
+Install on the nginx host's Wazuh agent:
+
+    sudo cp nids-block /var/ossec/active-response/bin/nids-block
+    sudo chmod 750 /var/ossec/active-response/bin/nids-block
+    sudo chown root:wazuh /var/ossec/active-response/bin/nids-block
+
+Settings come from /var/ossec/etc/nids-block.conf (``key = value`` lines; see
+nids-block.conf.example), or the file named by $NIDS_BLOCK_CONF.
+
+Shuffle runs it through the Wazuh API::
+
+    PUT /active-response?agents_list=<nginx host agent id>
+    {"command": "!nids-block", "arguments": ["<ip or cidr>", "ttl=3600"],
+     "alert": {"data": {"srcip": "<ip>"}, "rule": {"id": "<rule id>"}}}
+
+Input is Wazuh 4.x's JSON message on stdin. ``add`` blocks, ``delete``
+unblocks. The target is the first argument that is not ``key=value``, else
+the alert's ``data.srcip``. Options: ``ttl=<seconds>`` (0 = permanent;
+default NIDS_SOAR_BLOCK_TTL) and ``reason=<text>``.
+
+The target is checked with ``ipaddress`` before anything runs, and the
+command is run without a shell. ``nids.py block`` then applies every WAF
+guard (private, loopback, allowlisted, too-wide ranges) and records a refusal
+as a ``block_refused`` event. Each run writes one line to
+active-responses.log.
+
+Exit codes: 0 done (or aborted by Wazuh), 1 nids.py refused or failed,
+2 bad input. Standard library only.
+"""
+import datetime
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+NAME = "nids-block"
+DEFAULT_CONF = "/var/ossec/etc/nids-block.conf"
+DEFAULTS = {
+    "python": "/path/to/nginx_intrusion/.venv/bin/python",
+    "nids_py": "/path/to/nginx_intrusion/nids.py",
+    # nids.py runs as the NIDS service user, so the files it writes keep
+    # their owner. Empty = run as the Wazuh agent's user (root).
+    "run_as": "oper",
+    "log_file": "/var/ossec/logs/active-responses.log",
+    "timeout": "60",
+}
+_REASON_OK = re.compile(r"[^A-Za-z0-9 _.:/,=+@#-]")
+
+
+def load_conf():
+    conf = dict(DEFAULTS)
+    path = os.environ.get("NIDS_BLOCK_CONF", DEFAULT_CONF)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                conf[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return conf
+
+
+def write_log(conf, text):
+    stamp = datetime.datetime.now().astimezone().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        with open(conf["log_file"], "a", encoding="utf-8") as fh:
+            fh.write(f"{stamp} active-response/bin/{NAME}: {text}\n")
+    except OSError:
+        pass
+
+
+def read_message():
+    line = sys.stdin.readline()
+    return json.loads(line) if line.strip() else None
+
+
+def parse_target(text):
+    """Normalised IP or CIDR, or None when ``text`` is neither."""
+    text = (text or "").strip()
+    if not text or text.startswith("-"):
+        return None
+    try:
+        network = ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return None
+    if network.num_addresses == 1:
+        return str(network.network_address)
+    return str(network)
+
+
+def parse_request(msg):
+    """(command, target, ttl, reason) from a Wazuh message; raises ValueError."""
+    if not isinstance(msg, dict):
+        raise ValueError("message is not a JSON object")
+    command = msg.get("command")
+    if command not in ("add", "delete"):
+        raise ValueError(f"unsupported command {command!r}")
+    params = msg.get("parameters") or {}
+    args = [str(a) for a in (params.get("extra_args") or [])]
+    alert = params.get("alert") or {}
+    options = {}
+    positional = []
+    for a in args:
+        key, sep, value = a.partition("=")
+        if sep and key in ("ttl", "reason"):
+            options[key] = value
+        else:
+            positional.append(a)
+    raw = positional[0] if positional else ((alert.get("data") or {}).get("srcip") or "")
+    target = parse_target(raw)
+    if target is None:
+        raise ValueError(f"not an IP address or network: {raw[:60]!r}")
+    ttl = None
+    if "ttl" in options:
+        if not options["ttl"].isdigit():
+            raise ValueError(f"ttl must be whole seconds: {options['ttl'][:20]!r}")
+        ttl = options["ttl"]
+    rule_id = str((alert.get("rule") or {}).get("id", "")).strip()
+    reason = "wazuh" + (f" rule {rule_id}" if rule_id else "")
+    if options.get("reason"):
+        reason += f": {options['reason']}"
+    reason = _REASON_OK.sub("", reason)[:120]
+    return command, target, ttl, reason
+
+
+def handshake(target):
+    """Wazuh's check_keys exchange for ``add``. True means go ahead."""
+    sys.stdout.write(json.dumps({
+        "version": 1,
+        "origin": {"name": NAME, "module": "active-response"},
+        "command": "check_keys",
+        "parameters": {"keys": [target]},
+    }) + "\n")
+    sys.stdout.flush()
+    reply = read_message() or {}
+    return reply.get("command") == "continue"
+
+
+def run_nids(conf, argv):
+    cmd = [conf["python"], conf["nids_py"], *argv]
+    if conf.get("run_as"):
+        cmd = ["sudo", "-n", "-u", conf["run_as"], *cmd]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=int(conf.get("timeout") or 60))
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return 1, str(exc)
+    detail = (proc.stderr or proc.stdout or "").strip().replace("\n", " ")
+    return proc.returncode, detail[:300]
+
+
+def main():
+    conf = load_conf()
+    try:
+        msg = read_message()
+        command, target, ttl, reason = parse_request(msg)
+    except (ValueError, json.JSONDecodeError) as exc:
+        write_log(conf, f"refused: {exc}")
+        return 2
+
+    if command == "add":
+        if not handshake(target):
+            write_log(conf, f"add {target} aborted by wazuh (already running)")
+            return 0
+        argv = ["block", "--cidr", target, "--origin", "soar", "--reason", reason]
+        if ttl is not None:
+            argv += ["--ttl", ttl]
+    else:
+        argv = ["unblock", "--ip", target, "--origin", "soar"]
+
+    code, detail = run_nids(conf, argv)
+    outcome = "ok" if code == 0 else f"failed (exit {code})"
+    write_log(conf, f"{command} {target} {outcome}: {detail}")
+    return 0 if code == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

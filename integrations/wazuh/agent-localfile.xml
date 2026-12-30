@@ -1,0 +1,23 @@
+<!--
+  Wazuh agent on the nginx/WAF host. Paste inside <ossec_config> in
+  /var/ossec/etc/ossec.conf, fix the paths, then:
+    sudo systemctl restart wazuh-agent
+
+  1. The NIDS event file (NIDS_SIEM_LOG; default <data_dir>/nids-events.json).
+     The agent follows it across rotation (nids-events.json -> .1 -> ...).
+  2. The heartbeat check: every 5 minutes, report how old the stamp written by
+     the NIDS health timer (nids.py health, emit mode) is. Rule 100541 alerts when it is older than
+     15 minutes (900 s) or missing. If the agent itself stops, Wazuh's
+     built-in agent-disconnected alert covers it.
+-->
+<localfile>
+  <log_format>json</log_format>
+  <location>/path/to/nginx_intrusion/data/nids-events.json</location>
+</localfile>
+
+<localfile>
+  <log_format>command</log_format>
+  <command>/usr/bin/python3 /path/to/nginx_intrusion/integrations/wazuh/nids-heartbeat-check /path/to/nginx_intrusion/data/nids-events.json.heartbeat 900</command>
+  <alias>nids-heartbeat</alias>
+  <frequency>300</frequency>
+</localfile>

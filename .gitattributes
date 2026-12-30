@@ -1,0 +1,4 @@
+# Run directly on Linux by Wazuh: must keep LF (a CRLF shebang breaks them).
+integrations/wazuh/active-response/nids-block text eol=lf
+integrations/wazuh/nids-heartbeat-check text eol=lf
+integrations/systemd/* text eol=lf

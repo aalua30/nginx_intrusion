@@ -1,0 +1,14 @@
+# Writes one SIEM health event and touches the heartbeat stamp.
+# Install: copy both files to /etc/systemd/system/, fix User and the paths,
+# then: sudo systemctl daemon-reload && sudo systemctl enable --now nids-health.timer
+[Unit]
+Description=NIDS health check for Wazuh (one run)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=oper
+WorkingDirectory=/path/to/nginx_intrusion
+# Exit 1 means "a check is not ok": the event already says so, and systemd
+# marking the run failed is the intended local signal. No restart.
+ExecStart=/path/to/nginx_intrusion/.venv/bin/python nids.py health --emit

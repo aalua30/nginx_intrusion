@@ -30,6 +30,7 @@ from .config import CONFIG, Config
 from .netblock import (
     blocklist_key, containing_network, is_network, parse_network, why_unsafe,
 )
+from .siem import EventLog
 from .store import Store
 
 log = logging.getLogger("nids.blocker")
@@ -46,9 +47,12 @@ class Blocker:
         self.store = store
         self.config = config or CONFIG
         self.config.blocklist_path.parent.mkdir(parents=True, exist_ok=True)
+        # Every state change below writes one SIEM event (no-op when off).
+        self.events = EventLog.for_config(self.config)
 
     # ------------------------------------------------------------------ public
-    def block(self, ip: str, reason: str) -> bool:
+    def block(self, ip: str, reason: str, context: dict | None = None,
+              origin: str = "detector") -> bool:
         """Block ``ip`` (unless allowlisted). Returns True if state changed.
 
         An IP already covered by an active rule -- its own, or a subnet's --
@@ -59,6 +63,9 @@ class Blocker:
         force. The exception is when the last reload failed: then the rule is
         written but not enforced, and the repeat hit retries it, so fixing a
         broken sudoers/nginx setup is picked up without a restart.
+
+        ``context`` holds the request fields for the SIEM event
+        (``siem.request_fields``); a repeat hit is rolled up instead.
         """
         # is_allowlisted, not `in self.config.allowlist`: the allowlist accepts
         # CIDR entries, and literal membership would miss "10.10.3.25 is inside
@@ -69,6 +76,7 @@ class Blocker:
 
         rule = self._active_rule_covering(ip)
         if rule is not None:
+            self.events.repeat(ip, rule, origin)
             self.store.touch_block(rule, self._expiry())
             if not self._last_reload_ok():
                 self.write_file()
@@ -76,30 +84,36 @@ class Blocker:
             return False
 
         self.store.upsert_block(ip, reason, self._expiry())
+        self._emit_block(ip, reason, origin, self.config.block_ttl_seconds, context)
         self._escalate(ip, reason)
         self.write_file()
         self.reload()
         log.info("blocked %s (reason=%s)", ip, reason)
         return True
 
-    def block_network(self, cidr: str, reason: str) -> bool:
+    def block_network(self, cidr: str, reason: str, origin: str = "operator",
+                      ttl_seconds: int | None = None) -> bool:
         """Block a whole range. Returns False (with a logged reason) if refused.
 
         Every guard in ``netblock.why_unsafe`` applies -- an operator typing a
         range by hand is exactly the path most likely to produce a
-        catastrophically wide rule.
+        catastrophically wide rule. So does the allowlist, for the same reason
+        a SOAR playbook must never block the organisation.
+
+        ``ttl_seconds`` overrides ``NIDS_BLOCK_TTL`` (0 = permanent).
         """
-        network = parse_network(cidr)
-        if network is None:
-            log.error("not a valid network: %r", cidr)
-            return False
-        unsafe = why_unsafe(network, self.config)
-        if unsafe:
-            log.error("refusing to block %s: %s", network, unsafe)
+        refusal = self.explain_network_block(cidr)
+        if refusal:
+            log.error("refusing to block %s: %s", cidr, refusal)
+            self.events.emit("block_refused", origin, srcip=_host_or_none(cidr),
+                             target=str(cidr), reason=reason or "", refusal=refusal)
             return False
 
+        network = parse_network(cidr)
+        ttl = self.config.block_ttl_seconds if ttl_seconds is None else int(ttl_seconds)
         key = blocklist_key(network)
-        self.store.upsert_block(key, reason, self._expiry())
+        self.store.upsert_block(key, reason, self._expiry(ttl))
+        self._emit_block(key, reason, origin, ttl, None)
         # A /32 covers only itself, and it *is* the row just written -- do not
         # supersede it with itself.
         covered = [ip for ip in self.store.active_host_blocks_in(network) if ip != key]
@@ -128,7 +142,13 @@ class Blocker:
         network = parse_network(cidr)
         if network is None:
             return f"{cidr!r} is not a valid network or address"
-        return why_unsafe(network, self.config)
+        unsafe = why_unsafe(network, self.config)
+        if unsafe:
+            return unsafe
+        if network.num_addresses == 1 and self.config.is_allowlisted(
+                str(network.network_address)):
+            return "address is on the allowlist"
+        return None
 
     def _active_rule_covering(self, ip: str) -> str | None:
         """The active blocklist key that already denies ``ip``, if any.
@@ -158,12 +178,16 @@ class Blocker:
             return False
         return last is not None and bool(last["ok"])
 
-    def _expiry(self) -> float | None:
-        return (
-            time.time() + self.config.block_ttl_seconds
-            if self.config.block_ttl_seconds > 0
-            else None
-        )
+    def _expiry(self, ttl_seconds: int | None = None) -> float | None:
+        ttl = self.config.block_ttl_seconds if ttl_seconds is None else ttl_seconds
+        return time.time() + ttl if ttl > 0 else None
+
+    def _emit_block(self, target: str, reason: str, origin: str, ttl: int,
+                    context: dict | None) -> None:
+        fields = dict(context or {})
+        fields.setdefault("reason", reason or "")
+        self.events.emit("block", origin, srcip=_host_or_none(target),
+                         target=target, ttl_seconds=int(ttl), **fields)
 
     def _escalate(self, ip: str, reason: str) -> str | None:
         """Promote to a subnet block once enough hosts in one range are blocked.
@@ -186,10 +210,13 @@ class Blocker:
         self.store.upsert_block(cidr, f"escalated from {len(members)} ips: {reason}",
                                 self._expiry())
         self.store.supersede_blocks(members, by=cidr)
+        self.events.emit("cidr_escalation", "detector", target=cidr,
+                         members=",".join(members), reason=reason or "")
         log.warning("escalated %d blocked ip(s) to a subnet block: %s", len(members), cidr)
         return cidr
 
-    def block_many(self, ip_reasons: dict[str, str]) -> list[str]:
+    def block_many(self, ip_reasons: dict[str, str],
+                   contexts: dict[str, dict] | None = None) -> list[str]:
         """Block several IPs with a single file write + reload (batch path).
 
         ``ip_reasons`` maps IP -> reason. Allowlisted IPs are skipped. Returns
@@ -200,6 +227,12 @@ class Blocker:
         for ip, reason in ip_reasons.items():
             if self.config.is_allowlisted(ip):
                 continue
+            covering = self._active_rule_covering(ip)
+            if covering is not None:
+                self.events.repeat(ip, covering)
+            else:
+                self._emit_block(ip, reason, "detector", self.config.block_ttl_seconds,
+                                 (contexts or {}).get(ip))
             self.store.upsert_block(ip, reason, expires_at, commit=False)
             blocked.append(ip)
         if blocked:
@@ -214,10 +247,11 @@ class Blocker:
             log.info("blocked %d ip(s): %s", len(blocked), blocked)
         return blocked
 
-    def unblock(self, ip: str) -> bool:
+    def unblock(self, ip: str, origin: str = "operator") -> bool:
         """Remove ``ip`` from the blocklist. Returns True if it was active."""
         changed = self.store.deactivate_block(ip)
         if changed:
+            self.events.emit("unblock", origin, srcip=_host_or_none(ip), target=ip)
             self.write_file()
             self.reload()
             log.info("unblocked %s", ip)
@@ -226,6 +260,8 @@ class Blocker:
     def sweep(self) -> list[str]:
         """Deactivate expired blocks and rewrite the file. Returns expired IPs."""
         expired = self.store.sweep_expired()
+        for ip in expired:
+            self.events.emit("unblock", "expiry", srcip=_host_or_none(ip), target=ip)
         if expired:
             self.write_file()
             self.reload()
@@ -299,3 +335,11 @@ class Blocker:
             self.store.record_reload(ok=ok, detail=detail)
         except Exception as exc:  # pragma: no cover - defensive
             log.warning("could not record reload outcome: %s", exc)
+
+
+def _host_or_none(target: str) -> str | None:
+    """``target`` when it names a single host (for the event's srcip)."""
+    network = parse_network(str(target))
+    if network is None or network.num_addresses != 1:
+        return None
+    return str(network.network_address)

@@ -1,0 +1,1158 @@
+{
+  "id": "734059f1-49be-502d-bfe5-6976e7672d44",
+  "name": "NIDS WAF - Wazuh response",
+  "description": "Wazuh alerts in. WAF blocks: firewall block + ticket (once per IP). Other sources' attacks: block in the WAF via Wazuh active response + ticket. WAF health problems: ticket. Firewall and ticket nodes are placeholders.",
+  "start": "26c2efc8-3591-5d9b-81f4-2881e2c05a2f",
+  "actions": [
+    {
+      "id": "26c2efc8-3591-5d9b-81f4-2881e2c05a2f",
+      "label": "Alert",
+      "app_name": "Shuffle Tools",
+      "app_version": "1.2.0",
+      "app_id": "",
+      "name": "repeat_back_to_me",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "call",
+          "value": "$exec",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": true,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "isStartNode": true,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    },
+    {
+      "id": "6c33fe59-902f-5399-8b72-098846e374c2",
+      "label": "Seen recently",
+      "app_name": "Shuffle Tools",
+      "app_version": "1.2.0",
+      "app_id": "",
+      "name": "check_cache_contains",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "key",
+          "value": "nids_firewall_blocked",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "value",
+          "value": "$exec.data.srcip",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "append",
+          "value": "true",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "category",
+          "value": "nids",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "return_values",
+          "value": "false",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": -400,
+        "y": 200
+      },
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    },
+    {
+      "id": "cee19d0c-8d1b-5636-8118-d16ba1472561",
+      "label": "Block at firewall",
+      "app_name": "Shuffle Tools",
+      "app_version": "1.2.0",
+      "app_id": "",
+      "name": "repeat_back_to_me",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "call",
+          "value": "REPLACE this node with your firewall app's block action.\nIP: $exec.data.srcip\nWhy: $exec.rule.description (Wazuh rule $exec.rule.id)",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": true,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": -400,
+        "y": 400
+      },
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    },
+    {
+      "id": "090842a0-fb11-5124-b3ad-fa67fea2c04f",
+      "label": "Open ticket WAF block",
+      "app_name": "Shuffle Tools",
+      "app_version": "1.2.0",
+      "app_id": "",
+      "name": "repeat_back_to_me",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "call",
+          "value": "REPLACE this node with your ticketing app's create action.\nTitle: WAF blocked $exec.data.srcip\nRule: $exec.rule.id level $exec.rule.level\nDescription: $exec.rule.description\nHost: $exec.agent.name\nPath: $exec.data.nids.path\nReason: $exec.data.nids.reason",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": true,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": -400,
+        "y": 600
+      },
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    },
+    {
+      "id": "2579eeab-891a-5673-9dd4-a4f8fd78dd6c",
+      "label": "Get Wazuh token",
+      "app_name": "http",
+      "app_version": "1.4.0",
+      "app_id": "",
+      "name": "POST",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "url",
+          "value": "$wazuh_api_url/security/user/authenticate?raw=true",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "body",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "headers",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "username",
+          "value": "$wazuh_api_user",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "password",
+          "value": "$wazuh_api_password",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "verify",
+          "value": "$wazuh_verify_tls",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "http_proxy",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "https_proxy",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "timeout",
+          "value": "30",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": 0,
+        "y": 200
+      },
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    },
+    {
+      "id": "bcd168e0-771b-5562-a0c7-d1294c7378fb",
+      "label": "Block in WAF",
+      "app_name": "http",
+      "app_version": "1.4.0",
+      "app_id": "",
+      "name": "PUT",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "url",
+          "value": "$wazuh_api_url/active-response?agents_list=$nginx_agent_id&wait_for_complete=true",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "body",
+          "value": "{\n  \"command\": \"!nids-block\",\n  \"arguments\": [\n    \"$exec.data.srcip\",\n    \"ttl=$soar_block_ttl\"\n  ],\n  \"alert\": {\n    \"data\": {\n      \"srcip\": \"$exec.data.srcip\"\n    },\n    \"rule\": {\n      \"id\": \"$exec.rule.id\"\n    }\n  }\n}",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": true,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "headers",
+          "value": "Authorization: Bearer $get_wazuh_token\nContent-Type: application/json",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": true,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "username",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "password",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "verify",
+          "value": "$wazuh_verify_tls",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "http_proxy",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "https_proxy",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "timeout",
+          "value": "60",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": 0,
+        "y": 400
+      },
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    },
+    {
+      "id": "c903e8be-4fd3-5fbb-80b8-8300279bda1d",
+      "label": "Open ticket WAF block requested",
+      "app_name": "Shuffle Tools",
+      "app_version": "1.2.0",
+      "app_id": "",
+      "name": "repeat_back_to_me",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "call",
+          "value": "REPLACE this node with your ticketing app's create action.\nTitle: WAF block requested for $exec.data.srcip\nSource alert: $exec.rule.description (rule $exec.rule.id, agent $exec.agent.name)\nWazuh API answer: $block_in_waf",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": true,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": 0,
+        "y": 600
+      },
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    },
+    {
+      "id": "47937bff-d90f-5875-920d-20fa32bc2d62",
+      "label": "Open ticket WAF health",
+      "app_name": "Shuffle Tools",
+      "app_version": "1.2.0",
+      "app_id": "",
+      "name": "repeat_back_to_me",
+      "environment": "Shuffle",
+      "parameters": [
+        {
+          "name": "call",
+          "value": "REPLACE this node with your ticketing app's create action.\nTitle: NIDS WAF health problem on $exec.agent.name\nDetail: $exec.rule.description (rule $exec.rule.id)",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": true,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "position": {
+        "x": 400,
+        "y": 200
+      },
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "private_id": "",
+      "sharing": true,
+      "large_image": "",
+      "small_image": "",
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "id": "35d222c1-15c7-5a8f-931e-f72c6b118ccb",
+      "label": "Wazuh alerts",
+      "app_name": "Webhook",
+      "app_version": "1.0.0",
+      "name": "Webhook",
+      "trigger_type": "WEBHOOK",
+      "status": "stopped",
+      "environment": "Shuffle",
+      "description": "",
+      "long_description": "",
+      "isStartNode": false,
+      "is_valid": true,
+      "errors": null,
+      "priority": 0,
+      "large_image": "",
+      "small_image": "",
+      "position": {
+        "x": 0,
+        "y": -200
+      },
+      "parameters": [
+        {
+          "name": "url",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "tmp",
+          "value": "",
+          "id": "",
+          "description": "",
+          "example": "",
+          "multiline": false,
+          "action_field": "",
+          "variant": "STATIC_VALUE",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    }
+  ],
+  "branches": [
+    {
+      "id": "798a5078-d54a-50a3-ba34-a526e0b944f0",
+      "source_id": "35d222c1-15c7-5a8f-931e-f72c6b118ccb",
+      "destination_id": "26c2efc8-3591-5d9b-81f4-2881e2c05a2f",
+      "label": "",
+      "has_errors": false,
+      "conditions": []
+    },
+    {
+      "id": "7e548c19-68b4-511b-b072-b9454047c45e",
+      "source_id": "26c2efc8-3591-5d9b-81f4-2881e2c05a2f",
+      "destination_id": "6c33fe59-902f-5399-8b72-098846e374c2",
+      "label": "",
+      "has_errors": false,
+      "conditions": [
+        {
+          "condition": {
+            "id": "7eb4b923-861c-513a-9536-da1cbcd041bb",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "contains",
+            "variant": ""
+          },
+          "source": {
+            "id": "7eb4b923-861c-513a-9536-da1cbcd041bb",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$exec.rule.groups",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "7eb4b923-861c-513a-9536-da1cbcd041bb",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "nids",
+            "variant": "STATIC_VALUE"
+          }
+        },
+        {
+          "condition": {
+            "id": "41fa4e3a-b080-5254-a8ab-5cbaac09972d",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "contains",
+            "variant": ""
+          },
+          "source": {
+            "id": "41fa4e3a-b080-5254-a8ab-5cbaac09972d",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$exec.rule.groups",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "41fa4e3a-b080-5254-a8ab-5cbaac09972d",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "attack",
+            "variant": "STATIC_VALUE"
+          }
+        },
+        {
+          "condition": {
+            "id": "d724c482-05a0-5f09-8f03-194900d74590",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "is empty",
+            "variant": "",
+            "configuration": true
+          },
+          "source": {
+            "id": "d724c482-05a0-5f09-8f03-194900d74590",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$exec.data.srcip",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "d724c482-05a0-5f09-8f03-194900d74590",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "",
+            "variant": "STATIC_VALUE"
+          }
+        }
+      ]
+    },
+    {
+      "id": "12611b6d-2898-5757-8afe-7e0df39e68e6",
+      "source_id": "6c33fe59-902f-5399-8b72-098846e374c2",
+      "destination_id": "cee19d0c-8d1b-5636-8118-d16ba1472561",
+      "label": "",
+      "has_errors": false,
+      "conditions": [
+        {
+          "condition": {
+            "id": "20a00671-9345-5385-8ece-74207b22d4ed",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "equals",
+            "variant": ""
+          },
+          "source": {
+            "id": "20a00671-9345-5385-8ece-74207b22d4ed",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$seen_recently.found",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "20a00671-9345-5385-8ece-74207b22d4ed",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "false",
+            "variant": "STATIC_VALUE"
+          }
+        }
+      ]
+    },
+    {
+      "id": "43e1ae68-f6cc-502e-b1c8-d1e516984854",
+      "source_id": "cee19d0c-8d1b-5636-8118-d16ba1472561",
+      "destination_id": "090842a0-fb11-5124-b3ad-fa67fea2c04f",
+      "label": "",
+      "has_errors": false,
+      "conditions": []
+    },
+    {
+      "id": "94966598-e7c2-5eb4-ab22-52a4e7726b82",
+      "source_id": "26c2efc8-3591-5d9b-81f4-2881e2c05a2f",
+      "destination_id": "2579eeab-891a-5673-9dd4-a4f8fd78dd6c",
+      "label": "",
+      "has_errors": false,
+      "conditions": [
+        {
+          "condition": {
+            "id": "87090548-8afd-57d8-a475-16eb123d52ac",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "contains",
+            "variant": "",
+            "configuration": true
+          },
+          "source": {
+            "id": "87090548-8afd-57d8-a475-16eb123d52ac",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$exec.rule.groups",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "87090548-8afd-57d8-a475-16eb123d52ac",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "nids",
+            "variant": "STATIC_VALUE"
+          }
+        },
+        {
+          "condition": {
+            "id": "d724c482-05a0-5f09-8f03-194900d74590",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "is empty",
+            "variant": "",
+            "configuration": true
+          },
+          "source": {
+            "id": "d724c482-05a0-5f09-8f03-194900d74590",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$exec.data.srcip",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "d724c482-05a0-5f09-8f03-194900d74590",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "",
+            "variant": "STATIC_VALUE"
+          }
+        }
+      ]
+    },
+    {
+      "id": "7e6ba6db-0c25-5c96-b9d2-af69437f6c12",
+      "source_id": "2579eeab-891a-5673-9dd4-a4f8fd78dd6c",
+      "destination_id": "bcd168e0-771b-5562-a0c7-d1294c7378fb",
+      "label": "",
+      "has_errors": false,
+      "conditions": []
+    },
+    {
+      "id": "402a7e7a-4791-5abf-bdfb-930008947621",
+      "source_id": "bcd168e0-771b-5562-a0c7-d1294c7378fb",
+      "destination_id": "c903e8be-4fd3-5fbb-80b8-8300279bda1d",
+      "label": "",
+      "has_errors": false,
+      "conditions": []
+    },
+    {
+      "id": "490599c2-5928-55f2-a83f-4e69bf98110d",
+      "source_id": "26c2efc8-3591-5d9b-81f4-2881e2c05a2f",
+      "destination_id": "47937bff-d90f-5875-920d-20fa32bc2d62",
+      "label": "",
+      "has_errors": false,
+      "conditions": [
+        {
+          "condition": {
+            "id": "7eb4b923-861c-513a-9536-da1cbcd041bb",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "contains",
+            "variant": ""
+          },
+          "source": {
+            "id": "7eb4b923-861c-513a-9536-da1cbcd041bb",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$exec.rule.groups",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "7eb4b923-861c-513a-9536-da1cbcd041bb",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "nids",
+            "variant": "STATIC_VALUE"
+          }
+        },
+        {
+          "condition": {
+            "id": "687a54f2-d773-597d-a828-27ef213636fa",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "condition",
+            "value": "contains",
+            "variant": ""
+          },
+          "source": {
+            "id": "687a54f2-d773-597d-a828-27ef213636fa",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "source",
+            "value": "$exec.rule.groups",
+            "variant": "STATIC_VALUE"
+          },
+          "destination": {
+            "id": "687a54f2-d773-597d-a828-27ef213636fa",
+            "description": "",
+            "example": "",
+            "multiline": false,
+            "action_field": "",
+            "required": false,
+            "schema": {
+              "type": ""
+            },
+            "name": "destination",
+            "value": "health",
+            "variant": "STATIC_VALUE"
+          }
+        }
+      ]
+    }
+  ],
+  "workflow_variables": [
+    {
+      "id": "790ab7df-a2cf-560f-87d7-e45ed67d8fb2",
+      "name": "wazuh_api_url",
+      "value": "https://wazuh-manager.example.internal:55000",
+      "description": "Wazuh API base URL, no trailing slash"
+    },
+    {
+      "id": "b630f194-b426-573e-8c25-86ce55341051",
+      "name": "wazuh_api_user",
+      "value": "shuffle",
+      "description": "Wazuh API user allowed to run active-response:command"
+    },
+    {
+      "id": "0d6d3ce2-dcde-599a-900d-6ba0955f1d47",
+      "name": "wazuh_api_password",
+      "value": "REPLACE_ME",
+      "description": "Its password"
+    },
+    {
+      "id": "5aaa8378-2b22-572e-be4e-a8376841c8db",
+      "name": "wazuh_verify_tls",
+      "value": "true",
+      "description": "Verify the Wazuh API certificate (false only for a lab)"
+    },
+    {
+      "id": "6afe700f-b6c7-558d-ac54-e538859572dd",
+      "name": "nginx_agent_id",
+      "value": "000",
+      "description": "Wazuh agent id of the nginx/WAF host"
+    },
+    {
+      "id": "fbd75b95-8748-5321-9e51-8d9240afff8d",
+      "name": "soar_block_ttl",
+      "value": "86400",
+      "description": "Seconds a Shuffle-requested WAF block lasts (0 = permanent)"
+    }
+  ],
+  "configuration": {
+    "exit_on_error": false,
+    "start_from_top": false
+  },
+  "is_valid": true,
+  "sharing": "private",
+  "owner": "",
+  "execution_org": {},
+  "schedules": null
+}

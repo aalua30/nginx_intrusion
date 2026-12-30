@@ -122,6 +122,11 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_health(args) -> int:
+    from nids.health import run_health
+    return run_health(Store(CONFIG), CONFIG, emit=args.emit)
+
+
 def cmd_block(args) -> int:
     """Block a whole range by hand.
 
@@ -131,23 +136,29 @@ def cmd_block(args) -> int:
     """
     store = Store(CONFIG)
     blocker = Blocker(store, CONFIG)
-    refusal = blocker.explain_network_block(args.cidr)
-    if refusal:
-        print(f"Refusing to block {args.cidr}: {refusal}", file=sys.stderr)
-        return 1
     target = blocker.normalize_network(args.cidr) or args.cidr
-    if blocker.block_network(args.cidr, reason=args.reason):
+    ttl = args.ttl
+    if ttl is None and args.origin == "soar":
+        ttl = CONFIG.soar_block_ttl_seconds
+    # block_network re-checks every guard and records a refusal as a SIEM
+    # event, so a refused SOAR request is visible in Wazuh too.
+    if blocker.block_network(args.cidr, reason=args.reason, origin=args.origin,
+                             ttl_seconds=ttl):
         print(f"Blocked {target}")
         print(f"Blocklist: {CONFIG.blocklist_path}")
         return 0
-    print(f"Could not block {args.cidr}.", file=sys.stderr)
+    refusal = blocker.explain_network_block(args.cidr)
+    if refusal:
+        print(f"Refusing to block {args.cidr}: {refusal}", file=sys.stderr)
+    else:
+        print(f"Could not block {args.cidr}.", file=sys.stderr)
     return 1
 
 
 def cmd_unblock(args) -> int:
     store = Store(CONFIG)
     blocker = Blocker(store, CONFIG)
-    if blocker.unblock(args.ip):
+    if blocker.unblock(args.ip, origin=args.origin):
         print(f"Unblocked {args.ip}")
         return 0
     print(f"{args.ip} was not actively blocked.")
@@ -176,18 +187,34 @@ def main(argv=None) -> int:
     p_report = sub.add_parser("report", help="print an operator summary")
     p_report.set_defaults(func=cmd_report)
 
+    p_health = sub.add_parser(
+        "health", help="check watch, enforcement and reference logs (exit 1 on a problem)")
+    p_health.add_argument("--emit", action="store_true",
+                          help="also write a SIEM health event and the heartbeat stamp")
+    p_health.set_defaults(func=cmd_health)
+
     p_block = sub.add_parser("block", help="block an IP range (CIDR) by hand")
     p_block.add_argument(
         "--cidr", required=True,
         help="network to block, e.g. 68.155.0.0/16 (a bare IP blocks that host)",
     )
     p_block.add_argument("--reason", default="manual", help="why, recorded in the rule")
+    p_block.add_argument(
+        "--origin", choices=("operator", "soar"), default="operator",
+        help="who asked: an operator, or Shuffle via Wazuh active response",
+    )
+    p_block.add_argument(
+        "--ttl", type=int, default=None,
+        help="seconds until the block expires, 0 = permanent "
+             "(default: NIDS_BLOCK_TTL, or NIDS_SOAR_BLOCK_TTL for --origin soar)",
+    )
     p_block.set_defaults(func=cmd_block)
 
     p_unblock = sub.add_parser("unblock", help="remove an IP or CIDR from the blocklist")
     p_unblock.add_argument(
         "--ip", required=True, help="IP address or CIDR range to unblock"
     )
+    p_unblock.add_argument("--origin", choices=("operator", "soar"), default="operator")
     p_unblock.set_defaults(func=cmd_unblock)
 
     cli_agent.register(sub)

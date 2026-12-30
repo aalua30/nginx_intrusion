@@ -13,6 +13,7 @@ from typing import Sequence
 from .blocker import Blocker
 from .detector import DetectionResult
 from .parser import LogEntry
+from .siem import request_fields
 from .store import Store
 
 _DIGITS = re.compile(r"\d+")
@@ -58,7 +59,7 @@ def handle_result(
             text=fingerprint_text(e),
             metadata={"ip": e.ip, "verdict": result.verdict, "reason": result.reason},
         )
-        blocker.block(e.ip, reason=result.reason)
+        blocker.block(e.ip, reason=result.reason, context=request_fields(e, result))
     return event_id
 
 
@@ -70,6 +71,7 @@ def handle_batch(store: Store, blocker: Blocker, results: Sequence[DetectionResu
     of unique offending IPs. Returns the list of IPs blocked.
     """
     ip_reasons: dict[str, str] = {}
+    contexts: dict[str, dict] = {}
     fp_ids: list[str] = []
     fp_texts: list[str] = []
     fp_metas: list[dict] = []
@@ -91,9 +93,10 @@ def handle_batch(store: Store, blocker: Blocker, results: Sequence[DetectionResu
             fp_metas.append({"ip": e.ip, "verdict": 1, "reason": r.reason})
             # First reason wins for a given IP (keeps the earliest trigger).
             ip_reasons.setdefault(e.ip, r.reason)
+            contexts.setdefault(e.ip, request_fields(e, r))
     store.commit()
     # One ChromaDB call for every fingerprint in the batch, not one per row —
     # a single upsert() measured ~340ms on this machine, so hundreds of rows
     # in a loop turned a 2s write into several minutes.
     store.add_fingerprints_batch(fp_ids, fp_texts, fp_metas)
-    return blocker.block_many(ip_reasons)
+    return blocker.block_many(ip_reasons, contexts)
