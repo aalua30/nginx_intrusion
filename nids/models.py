@@ -104,7 +104,24 @@ class Models:
 
     @staticmethod
     def load(path: str) -> "Models":
-        return joblib.load(path)
+        """Load a bundle for scoring, with each forest set to one job.
+
+        The forests are trained with ``n_jobs=-1``, and that setting is
+        pickled with them. Scoring with it made joblib start a thread pool on
+        every predict call, and Python's ThreadPool creates a real
+        multiprocessing lock: on Linux under Python 3.14, a named semaphore
+        in /dev/shm, created and removed for each request `watch` scored.
+        When those entries were removed from outside the process, the
+        cleanup printed ``FileNotFoundError`` tracebacks from
+        ``multiprocessing/synchronize.py`` to the console. One request at a
+        time gains nothing from a pool anyway (see behavior.py, which scores
+        with one job for the same reason).
+        """
+        models = joblib.load(path)
+        for forest in (models.rf, models.iso):
+            if hasattr(forest, "n_jobs"):
+                forest.n_jobs = 1
+        return models
 
 
 def _label_exception_mask(
