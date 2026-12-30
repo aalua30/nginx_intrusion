@@ -178,6 +178,10 @@ class Config:
     dbscan_eps_percentile: float = field(
         default_factory=lambda: _env_float("DBSCAN_EPS_PERCENTILE", 95.0)
     )
+    # Most rows the DBSCAN fit uses; a larger training set is sampled with a
+    # fixed seed. Its cost grows with the square of the rows: 20,000 takes
+    # about half a minute and little memory.
+    dbscan_max_rows: int = field(default_factory=lambda: _env_int("DBSCAN_MAX_ROWS", 20000))
 
     # --- Behavioral sequence detector + GeoIP (observe-only) -----------------
     # Local MaxMind database (Country or City edition — both work; City is a
