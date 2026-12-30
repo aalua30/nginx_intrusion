@@ -32,6 +32,7 @@ from .dbscan import DBScanDetector, fit_dbscan
 from .features import FEATURE_NAMES, build_features
 from .labeler import auto_label
 from .learned_rules import MAX_MATCH_CHARS, compile_re2, field_text
+from .model_version import SKLEARN_VERSION, load_checked
 from .parser import LogEntry
 from .sessions import RECON_FEATURE_NAMES, recon_features, sessionize
 from .store import Store
@@ -116,8 +117,12 @@ class Models:
         ``multiprocessing/synchronize.py`` to the console. One request at a
         time gains nothing from a pool anyway (see behavior.py, which scores
         with one job for the same reason).
+
+        ``trained_sklearn_version`` is set to the scikit-learn version that
+        saved the file (see model_version.py); callers warn when it differs.
         """
-        models = joblib.load(path)
+        models, trained = load_checked(path)
+        models.trained_sklearn_version = trained
         for forest in (models.rf, models.iso):
             if hasattr(forest, "n_jobs"):
                 forest.n_jobs = 1
@@ -169,6 +174,7 @@ def train_models(
         "n_samples": int(len(X)),
         "n_attacks": int(y.sum()),
         "site_extensions": list(site_extensions),
+        "sklearn_version": SKLEARN_VERSION,
     }
     if le_metrics is not None:
         metrics["label_exceptions"] = le_metrics

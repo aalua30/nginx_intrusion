@@ -162,7 +162,7 @@ with `event_type`, `origin` (`detector`, `operator`, `soar`, `expiry`,
 | `unblock` | `target` | 100518 (3) |
 | `case` | `case_id`, `target`, `trigger`, `agent_status`, `classification`, `confidence` | 100520 (6) |
 | `rule` | `rule_id`, `field`, `old_status`, `new_status`, `note` | 100525 (3), enforced 100526 (7) |
-| `health` | `overall` (`ok`/`problem`), `checks.{watch,enforcement,reference_logs}.{status,detail}` | problem 100531 (12) |
+| `health` | `overall` (`ok`/`problem`), `checks.{watch,enforcement,reference_logs,model}.{status,detail}` | problem 100531 (12) |
 | heartbeat check output | `status=ok\|stale\|missing` | stale or missing 100541 (10) |
 
 ## Settings

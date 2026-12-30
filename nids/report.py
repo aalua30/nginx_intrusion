@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from .agents.checks import ReferenceUnavailable
 from .config import CONFIG, Config
+from .model_version import MODEL_KINDS, mismatch_message, model_version_checks
 from .parser import parse_line
 from .proposals_view import case_type, proposal_summary, safe_text as _safe
 from .store import Store
@@ -145,6 +146,10 @@ def build_report(store: Store, config: Config | None = None, tz=None) -> str:
                        f"f1={rf['f1']} (test n={rf.get('test_size')})")
         else:
             out.append(f"        RF  {rf.get('note', 'n/a')}")
+    for kind, trained in model_version_checks(store).items():
+        msg = mismatch_message(MODEL_KINDS[kind], trained)
+        if msg:
+            out.append(f"  VERSION MISMATCH - {msg}")
 
     # --- Top offenders ---
     out.append("\n[top offenders]")
