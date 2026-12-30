@@ -34,6 +34,7 @@ Tested for Wazuh 4.x (4.2 or later, for the JSON active-response protocol).
 | `wazuh/active-response/nids-block.conf.example` | nginx host: `/var/ossec/etc/nids-block.conf` |
 | `wazuh/nids-heartbeat-check` | stays in the repo on the nginx host (run by the agent) |
 | `systemd/nids-health.service`, `.timer` | nginx host: `/etc/systemd/system/` |
+| `systemd/nids-watch.service` | nginx host: `/etc/systemd/system/` (runs `watch`; see `nginx/README.md`) |
 | `wazuh/nids_rules.xml` | Wazuh manager: `/var/ossec/etc/rules/nids_rules.xml` |
 | `wazuh/manager-shuffle.xml` | Wazuh manager: inside `<ossec_config>` of its `ossec.conf` |
 | `wazuh/manager-active-response.xml` | Wazuh manager, optional (see step 2) |

@@ -104,6 +104,37 @@ A rule in the file is **not** a rule in force. If `[enforcement]` reports
 which is usually this sudoers configuration being wrong, and is worth fixing
 before trusting any block.
 
+## Running `watch` as a service
+
+Run `watch` under systemd, not in a tmux or screen session. With
+`integrations/systemd/nids-watch.service` it restarts on failure, starts at
+boot, and logs to the journal. A service for a fixed user is also not tied to
+a login session. In tmux, systemd-logind (`RemoveIPC=yes`, the default)
+deletes the user's `/dev/shm` files when their last SSH session ends, under
+the still-running process. That is how the `multiprocessing/synchronize.py`
+`FileNotFoundError` tracebacks appeared on the console in December 2026.
+
+```sh
+# stop the tmux copy first: attach, then Ctrl-C
+sudo cp integrations/systemd/nids-watch.service /etc/systemd/system/
+sudo sed -i 's|/path/to/nginx_intrusion|'"$PWD"'|g' /etc/systemd/system/nids-watch.service
+sudoedit /etc/systemd/system/nids-watch.service   # User= the NIDS service user
+sudo systemctl daemon-reload
+sudo systemctl enable --now nids-watch
+systemctl status nids-watch
+journalctl -u nids-watch -f
+```
+
+- The unit stops `watch` with SIGINT, the same as Ctrl-C, so it exits
+  cleanly.
+- It deliberately does not set `NoNewPrivileges`: that would break the
+  sudo grant for `nginx -t` and reload above.
+- Edit `.env`, then `sudo systemctl restart nids-watch` to apply. Retraining
+  also needs a restart, because `watch` loads the models at start.
+
+If you must keep a tmux session for now, `sudo loginctl enable-linger oper`
+stops logind from removing that user's `/dev/shm` files at logout.
+
 ## Is `watch` still seeing traffic?
 
 A tailer that has gone blind and one watching a quiet site look identical from
@@ -639,6 +670,7 @@ python -m pytest tests/test_agent_*.py tests/test_learned_rules*.py \
 | `test_measure_script.py` | `scripts/measure_agent_thresholds.py` prints aggregates only (no path, IP or user agent) and exits 2 without a model. |
 | `test_compare_models_script.py` | The pure helpers of `scripts/compare_agent_models.py`. |
 | `test_iis_cves.py` | The NemesIIS and short-name shapes are recognised in log lines and in entries without one, normal requests are not, a hit blocks on its own in batch and stream with a `cve:` reason, the allowlist still wins, and the regexes in `nginx/iis_cves.conf` deny the same URIs and pass the same normal ones. |
+| `test_systemd_units.py` | `nids-watch.service` runs `nids.py watch` as the service user, restarts on failure, starts at boot, stops with SIGINT, logs unbuffered, and leaves sudo working (no `NoNewPrivileges`); every shipped unit parses. |
 | `test_hunt_scripts.py` | `scripts/hunt_path_equivalence.py` and `scripts/hunt_variant_spelling.py` count the right forms and pairs, print no path, IP or user agent, and exit 2 on a missing log. |
 | `test_agent_live.py` | Optional smoke test against a real server; skipped unless `NIDS_TEST_OLLAMA=1`. |
 

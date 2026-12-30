@@ -1,0 +1,34 @@
+# Runs `nids.py watch`: tails the nginx access log and blocks in real time.
+#
+# Install: copy to /etc/systemd/system/, fix User and the paths, then
+#   sudo systemctl daemon-reload && sudo systemctl enable --now nids-watch
+# Logs: journalctl -u nids-watch -f
+#
+# Why a service and not tmux: a service for a fixed user is not tied to a
+# login session. In tmux, systemd-logind (RemoveIPC=yes, the default) deletes
+# the user's /dev/shm files when their last login session ends, under the
+# still-running process. A service also restarts on failure and starts at
+# boot.
+[Unit]
+Description=NIDS watch: tail the nginx access log and block attackers
+Wants=network-online.target
+After=network-online.target nginx.service
+
+[Service]
+Type=simple
+User=oper
+WorkingDirectory=/path/to/nginx_intrusion
+ExecStart=/path/to/nginx_intrusion/.venv/bin/python nids.py watch
+# Log lines reach the journal as they are written.
+Environment=PYTHONUNBUFFERED=1
+# watch stops cleanly on SIGINT (as with Ctrl-C); the default SIGTERM would
+# kill it mid-write.
+KillSignal=SIGINT
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10
+# Not set on purpose: NoNewPrivileges=yes would make the sudo for
+# `nginx -t` and reload fail (NIDS_USE_SUDO).
+
+[Install]
+WantedBy=multi-user.target
