@@ -569,6 +569,16 @@ Every rule matched 0 of 78,707 requests in the site's logs from 17 Aug to
 got 403, all 15 normal requests got 200. If the site ever turns on cookieless
 sessions, remove the cookieless rule from both files.
 
+## Wazuh and Shuffle
+
+Every block, unblock, refusal, subnet escalation, case, learned-rule change
+and health problem is also written to a JSON event file for the Wazuh agent
+(`NIDS_SIEM_LOG`, default `data/nids-events.json`). Shuffle can block through
+the WAF with a Wazuh active response, which runs
+`nids.py block --origin soar`: every guard on this page still applies, and
+such blocks expire after `NIDS_SOAR_BLOCK_TTL` (24 h). Install steps, rules
+and the Shuffle workflow: [`../integrations/README.md`](../integrations/README.md).
+
 ## Tests
 
 Everything on this page is covered by 90 tests that need neither nginx nor

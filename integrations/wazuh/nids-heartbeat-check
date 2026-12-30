@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Wazuh command check: is `nids.py health --emit` still running?
+
+Run by the Wazuh agent (localfile, log_format full_command) every 5 minutes:
+
+    nids-heartbeat-check <event file>.heartbeat <max age in seconds>
+
+Prints one line, which rules 100540-100542 in nids_rules.xml read:
+
+    nids-heartbeat status=ok age=63
+    nids-heartbeat status=stale age=1204
+    nids-heartbeat status=missing
+
+Standard library only, read-only: it looks at the stamp file's age and
+nothing else.
+"""
+import os
+import sys
+import time
+
+
+def main(argv):
+    if len(argv) != 3:
+        print("usage: nids-heartbeat-check <stamp file> <max age seconds>")
+        return 2
+    try:
+        max_age = int(argv[2])
+    except ValueError:
+        print("nids-heartbeat-check: max age must be whole seconds")
+        return 2
+    try:
+        age = int(time.time() - os.stat(argv[1]).st_mtime)
+    except OSError:
+        print("nids-heartbeat status=missing")
+        return 0
+    status = "stale" if age > max_age else "ok"
+    print(f"nids-heartbeat status={status} age={age}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,150 @@
+<!--
+  NIDS WAF rules for Wazuh 4.x. Ids 100500-100599.
+
+  Install on the Wazuh manager:
+    sudo cp nids_rules.xml /var/ossec/etc/rules/nids_rules.xml
+    sudo chown wazuh:wazuh /var/ossec/etc/rules/nids_rules.xml
+    sudo chmod 660 /var/ossec/etc/rules/nids_rules.xml
+    sudo systemctl restart wazuh-manager
+
+  Input: one JSON object per line from NIDS_SIEM_LOG (nids/siem.py), read by
+  the agent on the nginx host with log_format json. Fields are nids.*, plus
+  srcip for the client address.
+
+  Levels are chosen against the Shuffle integration threshold (level 10 in
+  manager-shuffle.xml): what Shuffle should act on is 10 or above; what the
+  SOC should see but Shuffle must not act on is below it. In particular every
+  event with nids.origin "soar" (a block Shuffle itself asked for) is level 3,
+  so it never reaches Shuffle again: no block loops.
+
+  At each level of the tree at most one child rule can match, so the result
+  does not depend on rule order. tests/test_wazuh_content.py checks this.
+-->
+<group name="nids,waf,">
+
+  <!-- Base: any NIDS event. No alert by itself. -->
+  <rule id="100500" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="nids.event_type">\w</field>
+    <description>NIDS WAF event</description>
+  </rule>
+
+  <!-- ===================================================== blocks -->
+  <rule id="100510" level="0">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^block$</field>
+    <description>NIDS WAF: block</description>
+  </rule>
+
+  <rule id="100511" level="10">
+    <if_sid>100510</if_sid>
+    <field name="nids.origin">^detector$</field>
+    <description>NIDS WAF blocked $(srcip): $(nids.reason) on $(nids.method) $(nids.path)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,</group>
+  </rule>
+
+  <!-- A request shape of a known CVE (NemesIIS, iis2bleed short names). -->
+  <rule id="100512" level="12">
+    <if_sid>100511</if_sid>
+    <field name="nids.reason">cve:</field>
+    <description>NIDS WAF blocked $(srcip): CVE exploit attempt ($(nids.reason)) on $(nids.path)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,exploit_attempt,</group>
+  </rule>
+
+  <rule id="100513" level="3">
+    <if_sid>100510</if_sid>
+    <field name="nids.origin">^soar$</field>
+    <description>NIDS WAF blocked $(nids.target) at Shuffle's request ($(nids.reason))</description>
+    <group>soar,</group>
+  </rule>
+
+  <rule id="100514" level="5">
+    <if_sid>100510</if_sid>
+    <field name="nids.origin">^operator$</field>
+    <description>NIDS WAF: operator blocked $(nids.target) ($(nids.reason))</description>
+  </rule>
+
+  <rule id="100515" level="5">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^block_repeat$</field>
+    <description>NIDS WAF: blocked $(srcip) still sending requests ($(nids.count) in $(nids.window_seconds)s)</description>
+  </rule>
+
+  <rule id="100516" level="10">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^cidr_escalation$</field>
+    <description>NIDS WAF escalated to a subnet block: $(nids.target) ($(nids.members))</description>
+    <mitre>
+      <id>T1595</id>
+    </mitre>
+    <group>attack,</group>
+  </rule>
+
+  <rule id="100517" level="8">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^block_refused$</field>
+    <description>NIDS WAF refused to block $(nids.target): $(nids.refusal) (origin $(nids.origin))</description>
+  </rule>
+
+  <rule id="100518" level="3">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^unblock$</field>
+    <description>NIDS WAF unblocked $(nids.target) (origin $(nids.origin))</description>
+  </rule>
+
+  <!-- ===================================================== agents -->
+  <rule id="100520" level="6">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^case$</field>
+    <description>NIDS WAF case $(nids.case_id) for $(nids.target): $(nids.classification), confidence $(nids.confidence)</description>
+  </rule>
+
+  <rule id="100525" level="3">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^rule$</field>
+    <description>NIDS WAF learned rule $(nids.rule_id): $(nids.old_status) -> $(nids.new_status)</description>
+  </rule>
+
+  <rule id="100526" level="7">
+    <if_sid>100525</if_sid>
+    <field name="nids.new_status">^enforced$</field>
+    <description>NIDS WAF learned rule $(nids.rule_id) now ENFORCED (blocks on its own)</description>
+  </rule>
+
+  <!-- ===================================================== health -->
+  <rule id="100530" level="0">
+    <if_sid>100500</if_sid>
+    <field name="nids.event_type">^health$</field>
+    <description>NIDS WAF health check</description>
+  </rule>
+
+  <rule id="100531" level="12">
+    <if_sid>100530</if_sid>
+    <field name="nids.overall">^problem$</field>
+    <description>NIDS WAF health problem: watch $(nids.checks.watch.status), enforcement $(nids.checks.enforcement.status), reference logs $(nids.checks.reference_logs.status)</description>
+    <group>health,</group>
+  </rule>
+
+  <!-- Heartbeat: output of nids-heartbeat-check, run by the agent every
+       5 minutes (agent-localfile.xml, alias nids-heartbeat). Rule 530 is
+       Wazuh's base rule for command output. -->
+  <rule id="100540" level="0">
+    <if_sid>530</if_sid>
+    <match>^ossec: output: 'nids-heartbeat'</match>
+    <description>NIDS WAF heartbeat check</description>
+  </rule>
+
+  <rule id="100541" level="10">
+    <if_sid>100540</if_sid>
+    <match>status=stale|status=missing</match>
+    <description>NIDS WAF heartbeat missing: nids.py health has not run (timer stopped?)</description>
+    <group>health,</group>
+  </rule>
+
+</group>

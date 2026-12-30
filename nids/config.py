@@ -37,6 +37,19 @@ def _env_path(name: str, default: Path) -> Path:
     return Path(val) if val else default
 
 
+# Marks "no value given": resolved against data_dir once the Config exists.
+_DATA_DIR_DEFAULT = Path("<data_dir>/nids-events.json")
+
+
+def _env_optional_path(name: str, default: Path) -> Path | None:
+    """Like ``_env_path``, but an explicitly empty value means "off"."""
+    val = os.environ.get(f"NIDS_{name}")
+    if val is None:
+        return default
+    val = val.strip()
+    return (Path(val) if Path(val).is_absolute() else ROOT / val) if val else None
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(os.environ.get(f"NIDS_{name}", default))
@@ -237,6 +250,22 @@ class Config:
         default_factory=lambda: _env_int("REFERENCE_MAX_AGE_DAYS", 30)
     )
 
+    # --- SIEM / SOAR (Wazuh, Shuffle) ----------------------------------------
+    # One JSON object per line for the Wazuh agent to read. Empty = off.
+    # Unset: <data_dir>/nids-events.json (resolved in __post_init__, so a
+    # Config pointed at a scratch data_dir never writes the real file).
+    siem_log: Path | None = field(default_factory=lambda: _env_optional_path(
+        "SIEM_LOG", _DATA_DIR_DEFAULT))
+    siem_log_max_mb: float = field(default_factory=lambda: _env_float("SIEM_LOG_MAX_MB", 50))
+    siem_log_keep: int = field(default_factory=lambda: _env_int("SIEM_LOG_KEEP", 5))
+    # A blocked IP that keeps sending requests is reported once per window,
+    # with a count, not once per request.
+    siem_repeat_seconds: int = field(default_factory=lambda: _env_int("SIEM_REPEAT_SECONDS", 300))
+    # Blocks requested by Shuffle expire after this long unless the request
+    # gives its own TTL: an IP another source flagged is weaker evidence than
+    # one the WAF caught itself. 0 = permanent.
+    soar_block_ttl_seconds: int = field(default_factory=lambda: _env_int("SOAR_BLOCK_TTL", 86400))
+
     def is_allowlisted(self, ip: str) -> bool:
         """True if ``ip`` matches an allowlist entry (exact IP or CIDR network)."""
         nets = self._allow_networks()
@@ -262,6 +291,10 @@ class Config:
         parsed = (self.allowlist, tuple(nets))
         object.__setattr__(self, "_allow_networks_cache", parsed)
         return parsed[1]
+
+    def __post_init__(self) -> None:
+        if self.siem_log is _DATA_DIR_DEFAULT:
+            self.siem_log = Path(self.data_dir) / "nids-events.json"
 
     def ensure_dirs(self) -> None:
         """Create the runtime directories if they do not exist."""

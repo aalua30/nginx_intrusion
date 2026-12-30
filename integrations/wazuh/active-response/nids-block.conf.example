@@ -1,0 +1,15 @@
+# Settings for the nids-block active response.
+# Install as /var/ossec/etc/nids-block.conf (root:wazuh, mode 640).
+
+# The NIDS virtualenv's Python and nids.py on this host.
+python = /path/to/nginx_intrusion/.venv/bin/python
+nids_py = /path/to/nginx_intrusion/nids.py
+
+# Run nids.py as the NIDS service user (the agent runs active responses as
+# root; this keeps data/ and the blocklist owned by the right user).
+run_as = oper
+
+log_file = /var/ossec/logs/active-responses.log
+
+# Seconds before nids.py is given up on (nginx -t + reload included).
+timeout = 60

@@ -11,6 +11,9 @@ import time
 from datetime import datetime, timezone
 from typing import Iterable, Optional
 
+from .proposals_view import case_type
+from .siem import EventLog
+
 _AGENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS cases (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -118,6 +121,23 @@ class AgentStoreMixin:
             (report_json, status, detail, case_id),
         )
         self.conn.commit()
+        self._emit_case(case_id, report_json, status)
+
+    def _emit_case(self, case_id: int, report_json: str | None, status: str) -> None:
+        try:
+            rep = json.loads(report_json) if report_json else {}
+        except ValueError:
+            rep = {}
+        rep = rep if isinstance(rep, dict) else {}
+        row = self.get_case(case_id)
+        target = row["target"] if row is not None else ""
+        EventLog.for_config(self.config).emit(
+            "case", "agent", srcip=_single_ip(target), case_id=case_id,
+            target=target, trigger=row["trigger"] if row is not None else "",
+            agent_status=status,
+            classification=case_type(rep.get("classification", "-")) if rep else "-",
+            confidence=str(rep.get("confidence", "-")),
+        )
 
     def set_verdict(self, case_id: int, verdict: str, note: str) -> None:
         if verdict not in ("tp", "fp"):
@@ -168,7 +188,18 @@ class AgentStoreMixin:
              status, json.dumps(check_report), _now(), cluster_key),
         )
         self.conn.commit()
-        return int(cur.lastrowid)
+        rule_id = int(cur.lastrowid)
+        if status == "proposed":  # gate_failed rules are never shown to anyone
+            self._emit_rule(rule_id, field, None, status)
+        return rule_id
+
+    def _emit_rule(self, rule_id: int, field: str, old: str | None, new: str,
+                   note: str = "") -> None:
+        EventLog.for_config(self.config).emit(
+            "rule", "agent" if new == "proposed" else "operator",
+            rule_id=rule_id, field=field, old_status=old, new_status=new,
+            note=(note or "")[:256],
+        )
 
     def set_rule_status(self, rule_id: int, status: str, note: str = "") -> None:
         row = self.conn.execute(
@@ -197,6 +228,9 @@ class AgentStoreMixin:
         except Exception:
             self.conn.rollback()
             raise
+        field = self.conn.execute(
+            "SELECT field FROM learned_rules WHERE id=?", (rule_id,)).fetchone()["field"]
+        self._emit_rule(rule_id, field, row["status"], status, note)
 
     def learned_rules(self, statuses: Iterable[str]) -> list[sqlite3.Row]:
         statuses = list(statuses)
@@ -304,3 +338,12 @@ class AgentStoreMixin:
             (_LOCK_KEY, owner),
         )
         self.conn.commit()
+
+
+def _single_ip(target: str) -> str | None:
+    """``target`` when it is one IP address (a case target may be a range)."""
+    import ipaddress
+    try:
+        return str(ipaddress.ip_address((target or "").strip()))
+    except ValueError:
+        return None
