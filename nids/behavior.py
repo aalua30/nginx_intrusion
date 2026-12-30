@@ -27,6 +27,7 @@ import numpy as np
 from sklearn.ensemble import IsolationForest
 
 from .config import CONFIG, Config
+from .model_version import SKLEARN_VERSION, load_checked
 from .parser import LogEntry
 from .sessions import session_features, sessionize
 from .store import Store
@@ -169,7 +170,10 @@ class BehaviorModel:
 
     @staticmethod
     def load(path: str) -> "BehaviorModel":
-        return joblib.load(path)
+        """Load, recording the scikit-learn version that saved the file."""
+        model, trained = load_checked(path)
+        model.trained_sklearn_version = trained
+        return model
 
 
 def train_behavior(
@@ -221,6 +225,7 @@ def train_behavior(
         "n_sessions": len(sessions),
         "markov_states": len(markov.vocab),
         "contamination": config.behavior_contamination,
+        "sklearn_version": SKLEARN_VERSION,
     }
 
     if store is not None:

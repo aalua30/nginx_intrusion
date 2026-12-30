@@ -135,6 +135,27 @@ journalctl -u nids-watch -f
 If you must keep a tmux session for now, `sudo loginctl enable-linger oper`
 stops logind from removing that user's `/dev/shm` files at logout.
 
+### Use one interpreter, and train with it
+
+A model only loads under the scikit-learn version that saved it.
+`requirements.txt` pins scikit-learn to an exact version for that reason.
+scikit-learn 1.10 changed the pickled tree format, so a model saved by 1.9
+does not load at all under 1.10. Use the same interpreter (the venv's
+`.venv/bin/python`) for `train`, `watch`, `report` and `health`, in the
+systemd units, and in `python=` of `/var/ossec/etc/nids-block.conf`.
+
+After any scikit-learn upgrade, retrain and restart:
+
+```sh
+.venv/bin/python nids.py train --log <clean log>
+sudo systemctl restart nids-watch
+```
+
+Until then `watch` refuses to start with one `ERROR: cannot load the model
+file ...` line naming both versions, or warns if the old model still loads.
+`report` prints `VERSION MISMATCH` under `[model]`, and `health` reports
+`model: version_mismatch`, which raises Wazuh rule 100531.
+
 ## Is `watch` still seeing traffic?
 
 A tailer that has gone blind and one watching a quiet site look identical from

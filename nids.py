@@ -22,6 +22,7 @@ from nids.config import CONFIG
 from nids.detector import Detector
 from nids.geoip import GeoIP
 from nids.learned_rules import LearnedRuleSet
+from nids.model_version import ModelLoadError, mismatch_message
 from nids.models import RateDetector, load_models, missing_features, train_models
 from nids.parser import parse_file
 from nids.pipeline import handle_batch
@@ -53,7 +54,12 @@ def cmd_train(args) -> int:
 
 
 def _build_detector(store: Store) -> Detector | None:
-    models = load_models(store, CONFIG)
+    try:
+        models = load_models(store, CONFIG)
+        behavior = load_behavior(store, CONFIG)  # optional; observe-only
+    except ModelLoadError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return None
     if models is None:
         print("No trained model found — run `python nids.py train` first.", file=sys.stderr)
         return None
@@ -65,7 +71,10 @@ def _build_detector(store: Store) -> Detector | None:
             "re-run `python nids.py train` to detect with the full signal set.",
             file=sys.stderr,
         )
-    behavior = load_behavior(store, CONFIG)  # optional; observe-only
+    for name, loaded in (("model", models), ("behavior model", behavior)):
+        msg = mismatch_message(name, getattr(loaded, "trained_sklearn_version", None))
+        if msg:
+            print(f"WARNING: {msg}", file=sys.stderr)
     return Detector(models, store, CONFIG, RateDetector(CONFIG),
                     behavior=behavior, geoip=GeoIP(CONFIG),
                     learned=LearnedRuleSet.from_store(store, CONFIG))

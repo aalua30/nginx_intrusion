@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .agents.checks import ReferenceUnavailable
 from .config import Config
+from .model_version import model_check
 from .report import _newest_reference_ts, _seconds_since
 from .siem import EventLog
 from .store import Store
@@ -68,6 +69,7 @@ def health_checks(store: Store, config: Config) -> dict[str, dict]:
         "watch": _watch(store, config),
         "enforcement": _enforcement(store),
         "reference_logs": _reference_logs(config),
+        "model": model_check(store),
     }
 
 
