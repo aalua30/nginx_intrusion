@@ -31,8 +31,7 @@ from typing import Sequence
 
 import numpy as np
 import pandas as pd
-from sklearn.cluster import DBSCAN
-from sklearn.neighbors import NearestNeighbors
+from sklearn.neighbors import KDTree, NearestNeighbors
 from sklearn.preprocessing import StandardScaler
 
 from .config import CONFIG, Config
@@ -120,6 +119,21 @@ def _auto_eps(Xs: np.ndarray, min_samples: int, percentile: float) -> float:
     return float(np.percentile(kdist, percentile))
 
 
+def _core_mask(Xs: np.ndarray, eps: float, min_samples: int) -> np.ndarray:
+    """DBSCAN's core-point rule: at least ``min_samples`` points, the point
+    itself included, within ``eps``.
+
+    Same result as ``DBSCAN(eps, min_samples).fit(Xs).core_sample_indices_``,
+    but the spatial index only counts neighbours, so no neighbour lists are
+    stored. sklearn's DBSCAN keeps them all: on production traffic about
+    12,000 per request, which ran a 154,855-line training log out of memory.
+    The clusters themselves are not needed: the detector keeps only the core
+    samples.
+    """
+    counts = KDTree(Xs).query_radius(Xs, r=eps, count_only=True)
+    return counts >= min_samples
+
+
 def fit_dbscan(
     X: pd.DataFrame, feature_names: Sequence[str], config: Config | None = None
 ) -> DBScanDetector:
@@ -139,8 +153,16 @@ def fit_dbscan(
     values = X[feature_names].to_numpy(dtype=float)
     scaler = StandardScaler()
     # StandardScaler sets scale_=1 for zero-variance columns, so a feature that
-    # never varies contributes 0 distance instead of NaN.
+    # never varies contributes 0 distance instead of NaN. It sees every row;
+    # only the density fit below is sampled.
     Xs = scaler.fit_transform(values)
+    max_rows = max(config.dbscan_max_rows, min_samples + 1)
+    if len(Xs) > max_rows:
+        # Fixed seed, so retraining on the same log gives the same model.
+        # DBSCAN only corroborates another signal (detector._decide), so a
+        # rare legitimate pattern the sample leaves out cannot block anyone.
+        pick = np.random.default_rng(0).choice(len(Xs), max_rows, replace=False)
+        Xs = Xs[np.sort(pick)]
 
     eps = config.dbscan_eps or _auto_eps(
         Xs, min_samples, config.dbscan_eps_percentile
@@ -149,8 +171,7 @@ def fit_dbscan(
         # Degenerate: every point identical. No meaningful density structure.
         return _inert(feature_names)
 
-    model = DBSCAN(eps=eps, min_samples=min_samples).fit(Xs)
-    core = model.components_
+    core = Xs[_core_mask(Xs, eps, min_samples)]
     if len(core) == 0:
         return _inert(feature_names)
 
